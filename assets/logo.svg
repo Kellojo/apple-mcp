@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="lift" cx="50%" cy="0%" r="85%">
+      <stop offset="0" stop-color="#f9f8f7" stop-opacity="0.15"/>
+      <stop offset="1" stop-color="#f9f8f7" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="20.48" y="20.48" width="471.04" height="471.04" rx="107.94666666666667" fill="#252422"/>
+  <rect x="20.48" y="20.48" width="471.04" height="471.04" rx="107.94666666666667" fill="url(#lift)"/>
+  <rect x="21.98" y="21.98" width="468.04" height="468.04" rx="106.44666666666667" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="3"/>
+  <g transform="translate(101.45962666666665 100.85119999999998) scale(12.168533333333334)" fill="none" stroke="#f9f8f7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path fill="#f9f8f7" stroke="#f9f8f7" stroke-width="1" d="M6.6 4.1Q6.872 7.228 10.0 7.5Q6.872 7.772 6.6 10.9Q6.327999999999999 7.772 3.1999999999999997 7.5Q6.327999999999999 7.228 6.6 4.1Z"/><path d="M12.5 7.5h8"/><path d="M4.9 16.4l1.6 1.6 3-3.2"/><path d="M12.5 16.5h8"/></g>
+</svg>

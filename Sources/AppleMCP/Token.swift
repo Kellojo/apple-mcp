@@ -37,6 +37,11 @@ enum TokenStore {
             .replacingOccurrences(of: "=", with: "")
     }
 
+    /// For logs: first and last 4 characters only.
+    static func masked(_ token: String) -> String {
+        token.count > 12 ? "\(token.prefix(4))…\(token.suffix(4))" : "••••"
+    }
+
     /// Constant-time comparison of the Authorization header against the token.
     static func authorize(header: String?, token: String) -> Bool {
         guard let header else { return false }

@@ -7,9 +7,9 @@ struct ToolError: Error, CustomStringConvertible {
     init(_ description: String) { self.description = description }
 }
 
-/// Read-only access to Calendar and Reminders via EventKit.
+/// Access to Calendar and Reminders via EventKit.
 final class AppleData {
-    private let store = EKEventStore()
+    let store = EKEventStore()
 
     // MARK: Access
 
@@ -41,23 +41,29 @@ final class AppleData {
         }
     }
 
-    private func ensureAccess(_ type: EKEntityType) async throws {
-        if await requestAccess(type) { return }
+    /// Never prompts (the prompt is triggered at startup), so requests can't hang on an unanswered dialog.
+    func ensureAccess(_ type: EKEntityType) async throws {
+        let status = EKEventStore.authorizationStatus(for: type)
+        if status == .fullAccess { return }
         let name = type == .event ? "Calendars" : "Reminders"
-        throw ToolError("No full access to \(name) (status: \(accessStatus(type))). Grant it in System Settings → Privacy & Security → \(name) for the app running apple-mcp, then restart the server.")
+        if status == .notDetermined {
+            throw ToolError("Waiting for \(name) permission: approve the macOS dialog for apple-mcp on the server Mac (or enable it in System Settings → Privacy & Security → \(name)), then retry.")
+        }
+        throw ToolError("No full access to \(name) (status: \(accessStatus(type))). Grant it in System Settings → Privacy & Security → \(name) for apple-mcp, then restart the server.")
     }
 
     // MARK: Calendars & lists
 
     func calendars(for type: EKEntityType) async throws -> [[String: Any]] {
         try await ensureAccess(type)
+        store.refreshSourcesIfNecessary()  // pick up newly added accounts/subscriptions without a restart
         return store.calendars(for: type)
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
             .map(Self.calendarInfo)
     }
 
     /// Resolves calendar names or identifiers; nil means "all".
-    private func resolveCalendars(_ refs: [String]?, type: EKEntityType) throws -> [EKCalendar]? {
+    func resolveCalendars(_ refs: [String]?, type: EKEntityType) throws -> [EKCalendar]? {
         guard let refs, !refs.isEmpty else { return nil }
         let all = store.calendars(for: type)
         return try refs.map { ref in
@@ -72,7 +78,7 @@ final class AppleData {
 
     // MARK: Reminders
 
-    func reminders(lists: [String]?, status: String, dueAfter: Date?, dueBefore: Date?, search: String?, limit: Int) async throws -> [[String: Any]] {
+    func reminders(lists: [String]?, status: String, dueAfter: Date?, dueBefore: Date?, search: String?, offset: Int, limit: Int) async throws -> (items: [[String: Any]], total: Int) {
         try await ensureAccess(.reminder)
         let calendars = try resolveCalendars(lists, type: .reminder)
 
@@ -84,7 +90,7 @@ final class AppleData {
         default: throw ToolError("status must be one of: incomplete, completed, all")
         }
 
-        let items: [[String: Any]] = await withCheckedContinuation { cont in
+        return await withCheckedContinuation { cont in
             store.fetchReminders(matching: predicate) { reminders in
                 var rows: [(due: Date?, title: String, info: [String: Any])] = []
                 for r in reminders ?? [] {
@@ -108,18 +114,18 @@ final class AppleData {
                     default: return a.title.localizedCaseInsensitiveCompare(b.title) == .orderedAscending
                     }
                 }
-                cont.resume(returning: rows.prefix(limit).map(\.info))
+                cont.resume(returning: (rows.dropFirst(offset).prefix(limit).map(\.info), rows.count))
             }
         }
-        return items
     }
 
     // MARK: Events
 
-    func events(start: Date, end: Date, calendars refs: [String]?, search: String?, limit: Int) async throws -> [[String: Any]] {
+    func events(start: Date, end: Date, calendars refs: [String]?, search: String?, offset: Int, limit: Int) async throws -> (items: [[String: Any]], total: Int) {
         try await ensureAccess(.event)
         guard end > start else { throw ToolError("end must be after start") }
         guard end.timeIntervalSince(start) <= 4 * 365 * 86400 else { throw ToolError("Range may span at most 4 years") }
+        store.refreshSourcesIfNecessary()
         let calendars = try resolveCalendars(refs, type: .event)
         let predicate = store.predicateForEvents(withStart: start, end: end, calendars: calendars)
         var events = store.events(matching: predicate)
@@ -130,7 +136,7 @@ final class AppleData {
             }
         }
         events.sort { $0.startDate == $1.startDate ? ($0.title ?? "") < ($1.title ?? "") : $0.startDate < $1.startDate }
-        return events.prefix(limit).map(Self.eventInfo)
+        return (events.dropFirst(offset).prefix(limit).map(Self.eventInfo), events.count)
     }
 
     // MARK: Serialization
@@ -147,7 +153,7 @@ final class AppleData {
         return isoFormatter.string(from: date)
     }
 
-    private static func date(from components: DateComponents) -> Date? {
+    static func date(from components: DateComponents) -> Date? {
         var c = components
         if c.calendar == nil { c.calendar = Calendar.current }
         return c.date
@@ -158,6 +164,17 @@ final class AppleData {
         return String(format: "#%02X%02X%02X", Int(ns.redComponent * 255), Int(ns.greenComponent * 255), Int(ns.blueComponent * 255))
     }
 
+    private static func calendarType(_ t: EKCalendarType) -> String {
+        switch t {
+        case .local: return "local"
+        case .calDAV: return "caldav"   // iCloud, Google, Fastmail, …
+        case .exchange: return "exchange"
+        case .subscription: return "subscription"   // webcal/ICS subscriptions
+        case .birthday: return "birthdays"
+        @unknown default: return "other"
+        }
+    }
+
     private static func calendarInfo(_ c: EKCalendar) -> [String: Any] {
         [
             "id": c.calendarIdentifier,
@@ -165,10 +182,12 @@ final class AppleData {
             "source": c.source?.title ?? NSNull(),
             "color": hex(c.cgColor),
             "readOnly": !c.allowsContentModifications,
+            "type": calendarType(c.type),
+            "subscribed": c.type == .subscription,
         ]
     }
 
-    private static func reminderInfo(_ r: EKReminder) -> [String: Any] {
+    static func reminderInfo(_ r: EKReminder) -> [String: Any] {
         var due: Any = NSNull()
         var dueAllDay = false
         if let comps = r.dueDateComponents, let date = date(from: comps) {
@@ -204,7 +223,7 @@ final class AppleData {
         ]
     }
 
-    private static func eventInfo(_ e: EKEvent) -> [String: Any] {
+    static func eventInfo(_ e: EKEvent) -> [String: Any] {
         let status: String
         switch e.status {
         case .confirmed: status = "confirmed"
@@ -279,5 +298,169 @@ enum DateInput {
             if let d = f.date(from: value) { return d }
         }
         throw ToolError("Invalid \(field) '\(value)'. Use ISO 8601, e.g. 2026-11-29 or 2026-11-29T09:00:00+01:00")
+    }
+}
+
+// MARK: - Writing
+
+extension AppleData {
+    private func writableCalendar(_ ref: String?, type: EKEntityType) throws -> EKCalendar {
+        let cal: EKCalendar?
+        if let ref, !ref.isEmpty {
+            cal = try resolveCalendars([ref], type: type)?.first
+        } else {
+            cal = type == .event ? store.defaultCalendarForNewEvents : store.defaultCalendarForNewReminders()
+        }
+        guard let cal else { throw ToolError("No default \(type == .event ? "calendar" : "reminder list") set; pass one explicitly.") }
+        guard cal.allowsContentModifications else { throw ToolError("'\(cal.title)' is read-only.") }
+        return cal
+    }
+
+    private static func dueComponents(_ value: String) throws -> DateComponents {
+        let date = try DateInput.parse(value, field: "due")
+        let dateOnly = value.count == 10  // YYYY-MM-DD → all-day reminder
+        return Calendar.current.dateComponents(dateOnly ? [.year, .month, .day] : [.year, .month, .day, .hour, .minute], from: date)
+    }
+
+    private static func priorityValue(_ value: String) throws -> Int {
+        switch value {
+        case "high": return 1
+        case "medium": return 5
+        case "low": return 9
+        case "none": return 0
+        default: throw ToolError("priority must be one of: none, low, medium, high")
+        }
+    }
+
+    private func reminder(id: String) throws -> EKReminder {
+        guard let r = store.calendarItem(withIdentifier: id) as? EKReminder else { throw ToolError("No reminder with id '\(id)'") }
+        return r
+    }
+
+    /// Applies optional fields from `args`. Keys present with JSON null clear the value.
+    private func applyReminder(_ r: EKReminder, _ args: [String: Any]) throws {
+        if let title = args["title"] as? String { r.title = title }
+        if args.keys.contains("notes") { r.notes = args["notes"] as? String }
+        if args.keys.contains("url") { r.url = (args["url"] as? String).flatMap(URL.init(string:)) }
+        if args.keys.contains("due") {
+            if let due = args["due"] as? String {
+                r.dueDateComponents = try Self.dueComponents(due)
+                // Timed reminders need an alarm to actually notify.
+                if r.dueDateComponents?.hour != nil, let date = r.dueDateComponents.flatMap(Self.date(from:)) {
+                    r.alarms?.forEach { r.removeAlarm($0) }
+                    r.addAlarm(EKAlarm(absoluteDate: date))
+                }
+            } else {
+                r.dueDateComponents = nil
+                r.alarms?.forEach { r.removeAlarm($0) }
+            }
+        }
+        if let p = args["priority"] as? String { r.priority = try Self.priorityValue(p) }
+        if let list = args["list"] as? String { r.calendar = try writableCalendar(list, type: .reminder) }
+        if let done = args["completed"] as? Bool { r.isCompleted = done }
+    }
+
+    func createReminder(_ args: [String: Any]) async throws -> [String: Any] {
+        try await ensureAccess(.reminder)
+        guard let title = args["title"] as? String, !title.isEmpty else { throw ToolError("title is required") }
+        let r = EKReminder(eventStore: store)
+        r.calendar = try writableCalendar(args["list"] as? String, type: .reminder)
+        try applyReminder(r, args.merging(["title": title]) { $1 })
+        try store.save(r, commit: true)
+        return Self.reminderInfo(r)
+    }
+
+    func updateReminder(_ args: [String: Any]) async throws -> [String: Any] {
+        try await ensureAccess(.reminder)
+        guard let id = args["id"] as? String else { throw ToolError("id is required") }
+        let r = try reminder(id: id)
+        try applyReminder(r, args)
+        try store.save(r, commit: true)
+        return Self.reminderInfo(r)
+    }
+
+    func deleteReminder(_ args: [String: Any]) async throws -> [String: Any] {
+        try await ensureAccess(.reminder)
+        guard let id = args["id"] as? String else { throw ToolError("id is required") }
+        let r = try reminder(id: id)
+        let title = r.title ?? ""
+        try store.remove(r, commit: true)
+        return ["deleted": true, "id": id, "title": title]
+    }
+
+    /// Finds an event; for recurring events `occurrenceStart` selects a specific occurrence.
+    private func event(id: String, occurrenceStart: String?) throws -> EKEvent {
+        if let occurrenceStart {
+            let at = try DateInput.parse(occurrenceStart, field: "occurrenceStart")
+            let window = store.predicateForEvents(withStart: at.addingTimeInterval(-86400), end: at.addingTimeInterval(86400), calendars: nil)
+            if let e = store.events(matching: window).first(where: {
+                ($0.eventIdentifier == id || $0.calendarItemIdentifier == id) && abs($0.startDate.timeIntervalSince(at)) < 60
+            }) { return e }
+            throw ToolError("No occurrence of event '\(id)' starting at \(occurrenceStart)")
+        }
+        if let e = store.event(withIdentifier: id) ?? (store.calendarItem(withIdentifier: id) as? EKEvent) { return e }
+        throw ToolError("No event with id '\(id)'")
+    }
+
+    private static func span(_ args: [String: Any]) throws -> EKSpan {
+        switch args["span"] as? String ?? "this" {
+        case "this": return .thisEvent
+        case "future": return .futureEvents
+        default: throw ToolError("span must be 'this' or 'future'")
+        }
+    }
+
+    private func applyEvent(_ e: EKEvent, _ args: [String: Any]) throws {
+        if let title = args["title"] as? String { e.title = title }
+        if args.keys.contains("location") { e.location = args["location"] as? String }
+        if args.keys.contains("notes") { e.notes = args["notes"] as? String }
+        if args.keys.contains("url") { e.url = (args["url"] as? String).flatMap(URL.init(string:)) }
+        if let allDay = args["allDay"] as? Bool { e.isAllDay = allDay }
+        if let s = args["start"] as? String { e.startDate = try DateInput.parse(s, field: "start") }
+        if let s = args["end"] as? String {
+            var end = try DateInput.parse(s, field: "end")
+            // All-day input "end" is inclusive (e.g. start=end=2026-12-24 is one day).
+            if e.isAllDay, s.count == 10 { end = Calendar.current.date(byAdding: .day, value: 1, to: end)!.addingTimeInterval(-1) }
+            e.endDate = end
+        }
+        if let cal = args["calendar"] as? String { e.calendar = try writableCalendar(cal, type: .event) }
+        guard e.endDate >= e.startDate else { throw ToolError("end must not be before start") }
+    }
+
+    func createEvent(_ args: [String: Any]) async throws -> [String: Any] {
+        try await ensureAccess(.event)
+        guard let title = args["title"] as? String, !title.isEmpty else { throw ToolError("title is required") }
+        guard let startText = args["start"] as? String else { throw ToolError("start is required") }
+        let e = EKEvent(eventStore: store)
+        e.calendar = try writableCalendar(args["calendar"] as? String, type: .event)
+        e.isAllDay = args["allDay"] as? Bool ?? false
+        let start = try DateInput.parse(startText, field: "start")
+        e.startDate = start
+        e.endDate = e.isAllDay ? start.addingTimeInterval(86399) : start.addingTimeInterval(3600)  // defaults: one day / one hour
+        var rest = args
+        rest["calendar"] = nil
+        try applyEvent(e, rest)
+        try store.save(e, span: .thisEvent, commit: true)
+        return Self.eventInfo(e)
+    }
+
+    func updateEvent(_ args: [String: Any]) async throws -> [String: Any] {
+        try await ensureAccess(.event)
+        guard let id = args["id"] as? String else { throw ToolError("id is required") }
+        let e = try event(id: id, occurrenceStart: args["occurrenceStart"] as? String)
+        guard e.calendar?.allowsContentModifications ?? false else { throw ToolError("'\(e.calendar?.title ?? "calendar")' is read-only.") }
+        try applyEvent(e, args)
+        try store.save(e, span: try Self.span(args), commit: true)
+        return Self.eventInfo(e)
+    }
+
+    func deleteEvent(_ args: [String: Any]) async throws -> [String: Any] {
+        try await ensureAccess(.event)
+        guard let id = args["id"] as? String else { throw ToolError("id is required") }
+        let e = try event(id: id, occurrenceStart: args["occurrenceStart"] as? String)
+        guard e.calendar?.allowsContentModifications ?? false else { throw ToolError("'\(e.calendar?.title ?? "calendar")' is read-only.") }
+        let title = e.title ?? ""
+        try store.remove(e, span: try Self.span(args), commit: true)
+        return ["deleted": true, "id": id, "title": title]
     }
 }
