@@ -1,55 +1,210 @@
-<img src="assets/logo.svg" width="64" alt="">
+<div align="center">
 
-# apple-mcp
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/hero-dark.jpg">
+  <img src="docs/screenshots/hero-light.jpg" alt="apple-mcp: an MCP server for Apple Calendar and Reminders, with a menu bar app" width="860">
+</picture>
 
-An [MCP](https://modelcontextprotocol.io) server to read and write Apple **Reminders** and **Calendar** on macOS.
-It's a single Swift binary with no dependencies, built on EventKit and Network.framework. It serves MCP Streamable HTTP and requires a bearer token.
+**Give your AI assistant your calendar and to-dos, without them leaving your Mac.**
 
-## Install as a background service
+[Quick start](#-quick-start) · [Features](#-features) · [How it works](#-how-it-works) · [Tools](#-tools) · [Network access](#-network-access) · [Security](#-security)
+
+![macOS 14+](https://img.shields.io/badge/macOS-14%2B-111111?logo=apple&logoColor=white)
+![Swift 5.10](https://img.shields.io/badge/Swift-5.10-F05138?logo=swift&logoColor=white)
+![No dependencies](https://img.shields.io/badge/dependencies-0-6750E8)
+![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-6750E8)
+![Tailscale](https://img.shields.io/badge/Tailscale-ready-242424?logo=tailscale&logoColor=white)
+
+</div>
+
+---
+
+## 👋 What is apple-mcp?
+
+apple-mcp is a small [Model Context Protocol](https://modelcontextprotocol.io) server that runs on your Mac. It lets Claude or any other MCP client read and update **Apple Calendar** and **Reminders** through EventKit. A menu bar app shows what it's doing.
+
+<table>
+<tr>
+<td width="25%" valign="top">
+
+### 🗓️ Calendar
+List calendars, search events and create, move or delete them, including single occurrences of repeating events.
+
+</td>
+<td width="25%" valign="top">
+
+### ✅ Reminders
+Read lists, filter by due date or status, add to-dos with due dates and alerts, and tick them off.
+
+</td>
+<td width="25%" valign="top">
+
+### 🔐 Private by default
+Listens on localhost only. Every request needs a bearer token, and remote access goes through your own tailnet.
+
+</td>
+<td width="25%" valign="top">
+
+### 🪶 Tiny & native
+One Swift binary with zero dependencies. It runs as a login agent and keeps going after restarts.
+
+</td>
+</tr>
+</table>
+
+## 🚀 Quick start
 
 ```sh
-./install.sh                 # build, install, start now and at every login (+ menu bar app)
-./install.sh status          # state, token, recent log
+git clone https://github.com/Kellojo/apple-mcp.git
+cd apple-mcp
+./install.sh
+```
+
+The installer:
+- builds the server and installs it as a launchd user agent that starts at login;
+- installs the menu bar app;
+- prints your bearer token once.
+
+When macOS asks for **Calendars** and **Reminders** access for *apple-mcp*, click **Allow**.
+
+Then connect your client. For Claude Code:
+
+```sh
+claude mcp add --transport http apple http://127.0.0.1:3030/mcp \
+  --header "Authorization: Bearer $(cat ~/Library/Application\ Support/apple-mcp/token)"
+```
+
+<details>
+<summary><b>Other MCP clients (JSON config)</b></summary>
+
+```json
+{
+  "mcpServers": {
+    "apple": {
+      "type": "http",
+      "url": "http://127.0.0.1:3030/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
+
+The menu bar app's **Copy** buttons put the URL and the token on your clipboard.
+
+</details>
+
+<details>
+<summary><b>Install options</b></summary>
+
+```sh
+./install.sh                    # build, install, start now and at every login
+./install.sh --read-only        # leave out the write tools
+./install.sh --lan              # also listen on the local network (plain HTTP)
+./install.sh --tailscale-only   # localhost only (the default); reach it via tailscale serve
+./install.sh --port 3030 --host 127.0.0.1
+./install.sh --no-menubar       # server only
+./install.sh status             # state, masked token, recent log
 ./install.sh uninstall
 ```
 
-`install.sh` installs the binary to `~/Library/Application Support/apple-mcp/bin/`. It runs as a launchd user agent (`local.apple-mcp`) that starts at login and restarts if it stops. The log is at `~/Library/Logs/apple-mcp.log`.
-You can pass `--lan` / `--tailscale-only`, `--host`, `--port`, `--read-only` and `--no-menubar` to `install.sh`. Re-running it keeps the current network mode unless you pass one of these.
+Re-running `install.sh` keeps the current network mode unless you pass a new one.
 
-On first start, macOS asks for Calendars and Reminders access for **apple-mcp**; click Allow.
-macOS ties that permission to the exact binary, so **every update to the code means approving the dialogs again**. Re-running `install.sh` without code changes keeps the existing binary and doesn't ask.
-Until you answer the dialogs, tools return a "waiting for permission" error.
+</details>
 
-**Starting at boot:** a user agent runs once a user is logged in. For a headless server, enable automatic login (System Settings → Users & Groups; requires FileVault to be off). Also turn on "Prevent automatic sleeping" and "Start up automatically after a power failure" in the Energy settings.
+## ✨ Features
 
-## Menu bar app
+<table>
+<tr>
+<td width="50%" valign="top">
 
-`install.sh` also installs a small menu bar app (`apple-mcp-bar`, also started at login). The icon shows a check mark while the server runs and is dimmed when it's off. Click it for:
+### Ask in plain language
+"What's on this week?" or "remind me to buy wrapping paper on Friday" turns into `list_events` and `create_reminder` calls on your real calendars and lists.
 
-- **An on/off switch.** Off stops the background service and keeps it off after restarts until you switch it back on (or re-run `install.sh`).
-- **Stats since the server started:** requests, tool calls, errors (failed calls and rejected tokens), a requests-per-minute chart for the last hour, the most used tools, permission status and recent clients. Tailscale callers are shown by name.
-- **Shortcuts:** copy the local or Tailscale URL, copy the bearer token, open the log.
-- **Rotate Token…:** after a confirmation, writes a new token, restarts the server and copies the new token to the clipboard. Clients using the old token are rejected until you update them.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/chat-dark.png">
+  <img src="docs/screenshots/chat-light.png" alt="An AI assistant answering with apple-mcp tool calls">
+</picture>
 
-"Quit" closes only the menu bar app; the server keeps running. The app reads the stats from `GET /stats` on the server, which needs the same bearer token.
+</td>
+<td width="50%" valign="top">
 
-## Run in the foreground
+### A menu bar app that shows what's going on
+The menu bar app shows:
+- an on/off switch;
+- uptime, requests, tool calls and errors;
+- a requests-per-minute chart for the last hour;
+- the most used tools;
+- which clients called recently (Tailscale users by name);
+- Calendar and Reminders permission status.
 
-```sh
-swift build -c release
-.build/release/apple-mcp            # http://127.0.0.1:3030/mcp
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/menubar-dark.png">
+  <img src="docs/screenshots/menubar-light.png" alt="The apple-mcp menu bar panel with stats" width="340">
+</picture>
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### Tailscale first, LAN if you want
+The panel shows your `tailscale serve` HTTPS URL, which you copy with one click. A **Local network** switch also opens the server to your LAN; the token is still required.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/network-dark.png">
+  <img src="docs/screenshots/network-light.png" alt="Tailscale URL and local network switch" width="340">
+</picture>
+
+</td>
+<td width="50%" valign="top">
+
+### Off means off
+Switch the server off and it stays off, even after a reboot, until you switch it back on. "Rotate Token…" asks for confirmation, then issues a new token and restarts the server.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/off-dark.png">
+  <img src="docs/screenshots/off-light.png" alt="The panel with the server switched off" width="340">
+</picture>
+
+</td>
+</tr>
+</table>
+
+**And more:**
+- 📄 **Paging.** Large results come with `total`, `truncated` and `nextOffset`, so your assistant never reads half a list without knowing it.
+- 🔁 **Repeating events.** You can edit just one occurrence (`occurrenceStart`) or it and all later ones (`span: "future"`).
+- 🔔 **Smart reminders.** A date-only due date makes an all-day reminder; a due time also adds an alert.
+- 📚 **Every calendar type.** iCloud, CalDAV, Exchange, subscribed and birthday calendars show up, each tagged with its type.
+- 🙈 **Masked logs.** The token only appears in logs as `AbCd…wXyZ`.
+- 🛑 **Read-only mode.** `--read-only` leaves out every write tool.
+
+## 🧠 How it works
+
+```mermaid
+flowchart LR
+    subgraph clients [Your devices]
+        A[Claude / MCP client<br/>on this Mac]
+        B[MCP client on<br/>laptop, phone, NAS]
+    end
+    subgraph mac [Your Mac]
+        TS[tailscale serve<br/>HTTPS :443]
+        S[apple-mcp<br/>127.0.0.1:3030]
+        EK[(EventKit<br/>Calendar & Reminders)]
+        BAR[Menu bar app]
+        LD[launchd agent]
+    end
+    A -- "Bearer token" --> S
+    B -- "tailnet only" --> TS --> S
+    S <--> EK
+    BAR -- "GET /stats" --> S
+    BAR -- "on / off" --> LD --> S
 ```
 
-Options: `--host <addr>` (`APPLE_MCP_HOST`, default `127.0.0.1`), `--port <n>` (`APPLE_MCP_PORT`, default `3030`), `--read-only`, `--rotate-token`.
-When run from a terminal, the permission dialogs are shown for the terminal app instead.
+- **One process.** The server uses Network.framework for a minimal HTTP/1.1 listener and speaks MCP Streamable HTTP (stateless, JSON responses) on `/mcp`.
+- **EventKit does the real work.** Everything stays in Apple's own databases, which sync through iCloud as usual. apple-mcp keeps no copies or caches.
+- **launchd keeps it alive.** The server runs as the user agent `local.apple-mcp`, and the menu bar app as `local.apple-mcp-bar`. Both start at login.
 
-## Auth
-
-On first start, a random 256-bit token is generated and stored at
-`~/Library/Application Support/apple-mcp/token` (mode `0600`). `install.sh` prints it once. The server log only shows a masked version (e.g. `AbCd…wXyZ`), and the menu bar app has a "Copy Token" button.
-Every request must send `Authorization: Bearer <token>`; otherwise the server returns `401`. To replace the token, run `--rotate-token`.
-
-## Tools
+## 🧰 Tools
 
 | Tool | Arguments |
 |---|---|
@@ -64,51 +219,78 @@ Every request must send `Authorization: Bearer <token>`; otherwise the server re
 | `update_event` | `id`, plus any of the create fields, `occurrenceStart?`, `span?` (`this`\|`future`) |
 | `delete_event` | `id`, `occurrenceStart?`, `span?` |
 
-The write tools are left out when the server runs with `--read-only`.
+<details>
+<summary><b>Details: dates, paging, updates</b></summary>
 
-Dates are ISO 8601 (`2026-11-29`, `2026-11-29T09:00`, `2026-11-29T09:00:00+01:00`). A value without a zone uses local time.
-Lists and calendars can be given by name or id.
-
-List results include `count` (returned), `total` (all matches) and `truncated`. When `truncated` is true, the response also has `nextOffset`; pass it as `offset` to get the next batch, or narrow the query.
-
-Writing:
-- A `due` date without a time makes an all-day reminder. With a time, the reminder also gets an alert at that time.
-- In updates, passing `null` clears an optional field.
-- For repeating events, `occurrenceStart` (the event's `start` from `list_events`) selects which occurrence to change. `span: "future"` also changes the later ones.
+- Dates are ISO 8601: `2026-11-29`, `2026-11-29T09:00` or `2026-11-29T09:00:00+01:00`. A value without a zone uses local time.
+- You can give lists and calendars by name or by id.
+- List results include `count` (returned), `total` (all matches) and `truncated`. When `truncated` is true, the response also has `nextOffset`. Pass it back as `offset` to get the next batch.
+- In updates, `null` clears an optional field.
 - For all-day events, a date-only `end` is inclusive.
+- `--read-only` leaves out the six write tools.
 
-## Client config
+</details>
 
-Claude Code:
+## 🌐 Network access
 
-```sh
-claude mcp add --transport http apple http://127.0.0.1:3030/mcp --header "Authorization: Bearer $(cat ~/Library/Application\ Support/apple-mcp/token)"
-```
+| Mode | Listens on | Reachable from |
+|---|---|---|
+| **Default** | `127.0.0.1:3030` | This Mac, plus your tailnet through `tailscale serve` (HTTPS) |
+| **Local network** (menu bar switch or `--lan`) | `0.0.0.0:3030` | The above, plus your LAN over plain HTTP |
 
-Generic JSON config:
-
-```json
-{ "mcpServers": { "apple": { "type": "http", "url": "http://127.0.0.1:3030/mcp",
-  "headers": { "Authorization": "Bearer <token>" } } } }
-```
-
-There is no TLS. If you bind to a non-loopback address, put the server behind something that terminates HTTPS (e.g. Tailscale or a reverse proxy).
-
-## Network access
-
-By default the server only listens on `127.0.0.1`. From other devices, the only way in is HTTPS through `tailscale serve` (see below), so it's reachable from this Mac and your tailnet only.
-
-To also allow your local network, switch on **Local network** in the menu bar app, or run `./install.sh --lan`. The server then listens on all interfaces over plain HTTP (`http://<lan-ip>:3030/mcp`), and the bearer token is still required. Switch it off again, or run `./install.sh --tailscale-only`.
-
-## Remote access via Tailscale
-
-Leave the server bound to `127.0.0.1` and let Tailscale provide HTTPS, so only your own devices can reach it:
+To expose the server to your tailnet only (not the public internet):
 
 ```sh
 TS=/Applications/Tailscale.app/Contents/MacOS/Tailscale
-$TS serve --bg --https=443 http://127.0.0.1:3030   # survives reboots
+$TS serve --bg --https=443 http://127.0.0.1:3030   # persists across reboots
 $TS serve status
-$TS serve --https=443 off                          # to stop exposing it
+$TS serve --https=443 off                          # stop exposing it
 ```
 
 Clients then use `https://<machine>.<tailnet>.ts.net/mcp` with the same bearer token.
+
+> [!TIP]
+> **Calling it from Docker?** Containers usually can't resolve MagicDNS names, even when the host runs Tailscale. Either add the name to `extra_hosts` (`<machine>.<tailnet>.ts.net:<100.x.y.z>`) or set `dns: [100.100.100.100]` for the container.
+
+## 🔒 Security
+
+- **Bearer token.** On first start, the server generates a random 256-bit token and stores it at `~/Library/Application Support/apple-mcp/token` (mode `0600`). It compares tokens in constant time. Requests without a valid token get `401`.
+- **Rotation.** Use **Rotate Token…** in the menu bar app or run `apple-mcp --rotate-token`. Clients with the old token are rejected right away.
+- **Masked logs.** `install.sh` prints the full token once. After that, logs and `install.sh status` only show `AbCd…wXyZ`.
+- **No TLS on its own.** Keep the default localhost binding and let Tailscale (or a reverse proxy) provide HTTPS. LAN mode is plain HTTP.
+- **macOS privacy.** Calendar and Reminders access goes through the normal TCC prompts and can be revoked in System Settings → Privacy & Security.
+
+## 🖥️ Running on a home server
+
+apple-mcp is a good fit for an always-on Mac mini or Mac Studio.
+
+- A launchd user agent starts once a user is logged in. Turn on **automatic login** in System Settings → Users & Groups (this requires FileVault to be off).
+- In Energy settings, enable **Prevent automatic sleeping** and **Start up automatically after a power failure**.
+- It can't run in Docker: EventKit needs macOS and the logged-in user's iCloud account.
+
+> [!NOTE]
+> **Subscribed calendars only show up if they're on the Mac.** Calendars you subscribed to on your iPhone are stored on that device unless you chose iCloud. Re-subscribe in Calendar on the Mac (File → New Calendar Subscription, Location: iCloud) to make them visible.
+
+## 🛠️ Development
+
+```sh
+swift build -c release
+.build/release/apple-mcp --port 3030          # foreground; Ctrl-C to stop
+.build/release/apple-mcp-bar                  # the menu bar app
+```
+
+Server flags: `--host` (`APPLE_MCP_HOST`, default `127.0.0.1`), `--port` (`APPLE_MCP_PORT`, default `3030`), `--read-only` and `--rotate-token`.
+
+> [!IMPORTANT]
+> macOS ties Calendar and Reminders access to the exact binary. **Every rebuild means approving the permission dialogs again.** `install.sh` only replaces the installed binary when the build actually changed. When you run the server from a terminal, macOS asks for access on behalf of the terminal app instead.
+
+```
+Sources/
+├── AppleMCP/        # the server: HTTP, MCP, EventKit, token, stats
+└── AppleMCPBar/     # the SwiftUI menu bar app
+install.sh           # build + launchd install/uninstall/status
+```
+
+## 🤝 Contributing
+
+Issues and pull requests are welcome. Keep it dependency-free, and test with `./install.sh` on a real Mac. EventKit behaves differently in sandboxes and CI.
