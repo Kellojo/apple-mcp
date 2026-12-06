@@ -65,6 +65,8 @@ struct PanelView: View {
         }
         .padding(14)
         .frame(width: 320)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(WindowFitter())
         .task { await model.loadRemoteURL() }
     }
 
@@ -582,5 +584,43 @@ enum Format {
         if s < 10 { return "now" }
         guard let short = agoShort(isoString) else { return nil }
         return "\(short) ago"
+    }
+}
+
+// MARK: - Window sizing
+
+/// MenuBarExtra's `.window` style grows its window with the content but never shrinks it, so when the
+/// panel gets shorter (stats reset, chart collapses, a notice goes away) an empty band is left above it.
+/// This keeps the window exactly as tall as the panel, with its top edge pinned below the menu bar.
+struct WindowFitter: NSViewRepresentable {
+    func makeNSView(context: Context) -> FittingView { FittingView() }
+    func updateNSView(_ view: FittingView, context: Context) { view.scheduleFit() }
+
+    final class FittingView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            scheduleFit()
+        }
+
+        override func setFrameSize(_ newSize: NSSize) {
+            super.setFrameSize(newSize)
+            scheduleFit()
+        }
+
+        /// Deferred so it runs after SwiftUI's layout pass, not in the middle of it.
+        func scheduleFit() {
+            DispatchQueue.main.async { [weak self] in self?.fit() }
+        }
+
+        private func fit() {
+            guard let window, bounds.height > 0 else { return }
+            let content = window.contentRect(forFrameRect: window.frame)
+            guard abs(content.height - bounds.height) > 0.5 else { return }
+            var frame = window.frame
+            let newHeight = frame.height - content.height + bounds.height
+            frame.origin.y += frame.height - newHeight  // keep the top edge where it is
+            frame.size.height = newHeight
+            window.setFrame(frame, display: true, animate: false)
+        }
     }
 }
