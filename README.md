@@ -214,24 +214,30 @@ Re-running `install.sh` keeps the current network mode unless you pass a new one
 
 ```mermaid
 flowchart LR
-    subgraph clients [Your devices]
-        A[Claude / MCP client<br/>on this Mac]
-        B[MCP client on<br/>laptop, phone, NAS]
+    R["📱 MCP clients on your<br/>laptop, phone, NAS"]
+
+    subgraph mac ["💻 Your Mac"]
+        direction LR
+        A["Claude / MCP client"]
+        TS["tailscale serve<br/>HTTPS :443"]
+        S["<b>apple-mcp</b><br/>127.0.0.1:3030"]
+        EK[("EventKit<br/>Calendar & Reminders")]
+        MK["MapKit"]
+        BAR["Menu bar app"]
+        LD["launchd agent"]
     end
-    subgraph mac [Your Mac]
-        TS[tailscale serve<br/>HTTPS :443]
-        S[apple-mcp<br/>127.0.0.1:3030]
-        EK[(EventKit<br/>Calendar & Reminders)]
-        MK[MapKit]
-        BAR[Menu bar app]
-        LD[launchd agent]
-    end
-    A -- "Bearer token" --> S
-    B -- "tailnet only" --> TS --> S
+
+    AM[("Apple Maps<br/>servers")]
+
+    R -->|tailnet only| TS
+    TS --> S
+    A -->|bearer token| S
     S <--> EK
-    S <--> MK -- "search, routes, tiles" --> AM[(Apple Maps<br/>servers)]
-    BAR -- "GET /stats" --> S
-    BAR -- "on / off" --> LD --> S
+    S <--> MK
+    MK -->|search, routes, tiles| AM
+    BAR -->|GET /stats| S
+    BAR -->|on / off| LD
+    LD -->|keeps alive| S
 ```
 
 ### The server
