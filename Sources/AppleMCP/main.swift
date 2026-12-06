@@ -84,4 +84,17 @@ server.start(onReady: {
     fail("listener failed: \(error)")
 })
 
+// launchd stops the agent with SIGTERM (restart, Local network switch, logout): save the stats first.
+signal(SIGTERM, SIG_IGN)
+signal(SIGINT, SIG_IGN)
+let shutdownSignals = [SIGTERM, SIGINT].map { sig in
+    let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+    source.setEventHandler {
+        Stats.shared.save()
+        exit(0)
+    }
+    source.resume()
+    return source
+}
+
 dispatchMain()
