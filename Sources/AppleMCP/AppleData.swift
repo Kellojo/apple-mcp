@@ -10,6 +10,9 @@ struct ToolError: Error, CustomStringConvertible {
 /// Access to Calendar and Reminders via EventKit.
 final class AppleData {
     let store = EKEventStore()
+    private let sharedMaps = Maps()
+    /// nil when the server runs with --no-maps.
+    var maps: Maps? { Tools.mapsEnabled ? sharedMaps : nil }
 
     // MARK: Access
 
@@ -205,6 +208,16 @@ final class AppleData {
         case 6...9: priority = "low"
         default: priority = "none"
         }
+        var locationTrigger: Any = NSNull()
+        if let alarm = r.alarms?.first(where: { $0.structuredLocation != nil }), let loc = alarm.structuredLocation {
+            locationTrigger = [
+                "place": loc.title ?? NSNull(),
+                "on": alarm.proximity == .leave ? "leave" : "arrive",
+                "latitude": loc.geoLocation.map { Maps.round($0.coordinate.latitude, 6) } ?? NSNull(),
+                "longitude": loc.geoLocation.map { Maps.round($0.coordinate.longitude, 6) } ?? NSNull(),
+                "radiusMeters": loc.radius > 0 ? loc.radius : NSNull(),
+            ] as [String: Any]
+        }
         return [
             "id": r.calendarItemIdentifier,
             "title": r.title ?? "",
@@ -216,6 +229,7 @@ final class AppleData {
             "due": due,
             "dueAllDay": dueAllDay,
             "priority": priority,
+            "locationTrigger": locationTrigger,
             "url": r.url?.absoluteString ?? NSNull(),
             "recurring": r.hasRecurrenceRules,
             "createdAt": iso(r.creationDate),
@@ -248,6 +262,7 @@ final class AppleData {
             "calendar": e.calendar?.title ?? NSNull(),
             "calendarId": e.calendar?.calendarIdentifier ?? NSNull(),
             "location": e.location ?? NSNull(),
+            "coordinates": e.structuredLocation?.geoLocation.map { ["latitude": Maps.round($0.coordinate.latitude, 6), "longitude": Maps.round($0.coordinate.longitude, 6)] } ?? NSNull(),
             "notes": e.notes ?? NSNull(),
             "url": e.url?.absoluteString ?? NSNull(),
             "status": status,
@@ -337,6 +352,17 @@ extension AppleData {
         return r
     }
 
+    /// Removes date-based alarms but keeps location-based ones.
+    private static func removeTimeAlarms(_ r: EKReminder) {
+        r.alarms?.filter { $0.structuredLocation == nil }.forEach { r.removeAlarm($0) }
+    }
+
+    private static func setLocationAlarm(_ r: EKReminder, _ alarm: EKAlarm??) {
+        guard let alarm else { return }
+        r.alarms?.filter { $0.structuredLocation != nil }.forEach { r.removeAlarm($0) }
+        if let alarm { r.addAlarm(alarm) }
+    }
+
     /// Applies optional fields from `args`. Keys present with JSON null clear the value.
     private func applyReminder(_ r: EKReminder, _ args: [String: Any]) throws {
         if let title = args["title"] as? String { r.title = title }
@@ -347,12 +373,12 @@ extension AppleData {
                 r.dueDateComponents = try Self.dueComponents(due)
                 // Timed reminders need an alarm to actually notify.
                 if r.dueDateComponents?.hour != nil, let date = r.dueDateComponents.flatMap(Self.date(from:)) {
-                    r.alarms?.forEach { r.removeAlarm($0) }
+                    Self.removeTimeAlarms(r)
                     r.addAlarm(EKAlarm(absoluteDate: date))
                 }
             } else {
                 r.dueDateComponents = nil
-                r.alarms?.forEach { r.removeAlarm($0) }
+                Self.removeTimeAlarms(r)
             }
         }
         if let p = args["priority"] as? String { r.priority = try Self.priorityValue(p) }
@@ -363,9 +389,11 @@ extension AppleData {
     func createReminder(_ args: [String: Any]) async throws -> [String: Any] {
         try await ensureAccess(.reminder)
         guard let title = args["title"] as? String, !title.isEmpty else { throw ToolError("title is required") }
+        let location = try await locationAlarm(args)
         let r = EKReminder(eventStore: store)
         r.calendar = try writableCalendar(args["list"] as? String, type: .reminder)
         try applyReminder(r, args.merging(["title": title]) { $1 })
+        Self.setLocationAlarm(r, location)
         try store.save(r, commit: true)
         return Self.reminderInfo(r)
     }
@@ -374,7 +402,9 @@ extension AppleData {
         try await ensureAccess(.reminder)
         guard let id = args["id"] as? String else { throw ToolError("id is required") }
         let r = try reminder(id: id)
+        let location = try await locationAlarm(args)
         try applyReminder(r, args)
+        Self.setLocationAlarm(r, location)
         try store.save(r, commit: true)
         return Self.reminderInfo(r)
     }
@@ -389,7 +419,7 @@ extension AppleData {
     }
 
     /// Finds an event; for recurring events `occurrenceStart` selects a specific occurrence.
-    private func event(id: String, occurrenceStart: String?) throws -> EKEvent {
+    func event(id: String, occurrenceStart: String?) throws -> EKEvent {
         if let occurrenceStart {
             let at = try DateInput.parse(occurrenceStart, field: "occurrenceStart")
             let window = store.predicateForEvents(withStart: at.addingTimeInterval(-86400), end: at.addingTimeInterval(86400), calendars: nil)
@@ -412,7 +442,10 @@ extension AppleData {
 
     private func applyEvent(_ e: EKEvent, _ args: [String: Any]) throws {
         if let title = args["title"] as? String { e.title = title }
-        if args.keys.contains("location") { e.location = args["location"] as? String }
+        if args.keys.contains("location") {
+            e.structuredLocation = nil  // drop stale coordinates; geocodeLocation sets new ones
+            e.location = args["location"] as? String
+        }
         if args.keys.contains("notes") { e.notes = args["notes"] as? String }
         if args.keys.contains("url") { e.url = (args["url"] as? String).flatMap(URL.init(string:)) }
         if let allDay = args["allDay"] as? Bool { e.isAllDay = allDay }
@@ -440,8 +473,9 @@ extension AppleData {
         var rest = args
         rest["calendar"] = nil
         try applyEvent(e, rest)
+        let geo = await geocodeLocation(e, args)
         try store.save(e, span: .thisEvent, commit: true)
-        return Self.eventInfo(e)
+        return Self.eventInfo(e).merging(geo) { $1 }
     }
 
     func updateEvent(_ args: [String: Any]) async throws -> [String: Any] {
@@ -450,8 +484,9 @@ extension AppleData {
         let e = try event(id: id, occurrenceStart: args["occurrenceStart"] as? String)
         guard e.calendar?.allowsContentModifications ?? false else { throw ToolError("'\(e.calendar?.title ?? "calendar")' is read-only.") }
         try applyEvent(e, args)
+        let geo = await geocodeLocation(e, args)
         try store.save(e, span: try Self.span(args), commit: true)
-        return Self.eventInfo(e)
+        return Self.eventInfo(e).merging(geo) { $1 }
     }
 
     func deleteEvent(_ args: [String: Any]) async throws -> [String: Any] {

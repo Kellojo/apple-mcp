@@ -25,15 +25,17 @@ while let arg = argv.next() {
         port = p
     case "--rotate-token": rotate = true
     case "--read-only": Tools.writeEnabled = false
+    case "--no-maps": Tools.mapsEnabled = false
     case "-h", "--help":
         print("""
-        apple-mcp \(MCPServer.version) — MCP server for Apple Calendar & Reminders
+        apple-mcp \(MCPServer.version) — MCP server for Apple Calendar, Reminders & Maps
 
-        Usage: apple-mcp [--host 127.0.0.1] [--port 3030] [--read-only] [--rotate-token]
+        Usage: apple-mcp [--host 127.0.0.1] [--port 3030] [--read-only] [--no-maps] [--rotate-token]
 
           --host          Interface to bind (env APPLE_MCP_HOST, default 127.0.0.1)
           --port          Port to listen on (env APPLE_MCP_PORT, default 3030)
           --read-only     Only expose the list_* tools (no create/update/delete)
+          --no-maps       Leave out the Apple Maps tools and location lookups (nothing is sent to Apple Maps)
           --rotate-token  Replace the stored bearer token with a new one
         """)
         exit(0)
@@ -66,7 +68,7 @@ do {
 
 server.start(onReady: {
     print("""
-    apple-mcp \(MCPServer.version) listening on http://\(host):\(port)/mcp (\(Tools.writeEnabled ? "read/write" : "read-only"))
+    apple-mcp \(MCPServer.version) listening on http://\(host):\(port)/mcp (\(Tools.writeEnabled ? "read/write" : "read-only")\(Tools.mapsEnabled ? ", maps" : ""))
       Token (\(created ? "new" : "stored")): \(TokenStore.masked(token))
         Full token: \(TokenStore.file.path) (or "Copy Token" in the menu bar app)
     """)

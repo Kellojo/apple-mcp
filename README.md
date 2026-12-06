@@ -5,7 +5,7 @@
   <img src="docs/screenshots/hero-light.jpg" alt="apple-mcp: an MCP server for Apple Calendar and Reminders, with a menu bar app" width="860">
 </picture>
 
-**Give your AI assistant your calendar and to-dos, without them leaving your Mac.**
+**Give your AI assistant your calendar, to-dos and Apple Maps, served from your own Mac.**
 
 [Quick start](#-quick-start) · [Features](#-features) · [How it works](#-how-it-works) · [Tools](#-tools) · [Network access](#-network-access) · [Security](#-security)
 
@@ -21,29 +21,35 @@
 
 ## 👋 What is apple-mcp?
 
-apple-mcp is a small [Model Context Protocol](https://modelcontextprotocol.io) server that runs on your Mac. It lets Claude or any other MCP client read and update **Apple Calendar** and **Reminders** through EventKit. A menu bar app shows what it's doing.
+apple-mcp is a small [Model Context Protocol](https://modelcontextprotocol.io) server that runs on your Mac. It lets Claude or any other MCP client read and update **Apple Calendar** and **Reminders** through EventKit, and look things up in **Apple Maps** through MapKit. A menu bar app shows what it's doing.
 
 <table>
 <tr>
-<td width="25%" valign="top">
+<td width="20%" valign="top">
 
 ### 🗓️ Calendar
 List calendars, search events and create, move or delete them, including single occurrences of repeating events.
 
 </td>
-<td width="25%" valign="top">
+<td width="20%" valign="top">
 
 ### ✅ Reminders
-Read lists, filter by due date or status, add to-dos with due dates and alerts, and tick them off.
+Read lists, filter by due date or status, add to-dos with due dates, alerts or arrive/leave triggers, and tick them off.
 
 </td>
-<td width="25%" valign="top">
+<td width="20%" valign="top">
+
+### 🗺️ Maps
+Search places, look up addresses, get routes and travel times, check whether your day's meetings are reachable, and render map images.
+
+</td>
+<td width="20%" valign="top">
 
 ### 🔐 Private by default
 Listens on localhost only. Every request needs a bearer token, and remote access goes through your own tailnet.
 
 </td>
-<td width="25%" valign="top">
+<td width="20%" valign="top">
 
 ### 🪶 Tiny & native
 One Swift binary with zero dependencies. It runs as a login agent and keeps going after restarts.
@@ -99,6 +105,7 @@ The menu bar app's **Copy** buttons put the URL and the token on your clipboard.
 ```sh
 ./install.sh                    # build, install, start now and at every login
 ./install.sh --read-only        # leave out the write tools
+./install.sh --no-maps          # leave out Apple Maps (nothing is sent to Apple's map servers)
 ./install.sh --lan              # also listen on the local network (plain HTTP)
 ./install.sh --tailscale-only   # localhost only (the default); reach it via tailscale serve
 ./install.sh --port 3030 --host 127.0.0.1
@@ -177,6 +184,10 @@ Switch the server off and it stays off, even after a reboot, until you switch it
 - 📚 **Every calendar type.** iCloud, CalDAV, Exchange, subscribed and birthday calendars show up, each tagged with its type.
 - 🙈 **Masked logs.** The token only appears in logs as `AbCd…wXyZ`.
 - 🛑 **Read-only mode.** `--read-only` leaves out every write tool.
+- 🚗 **Leave-by times.** `get_eta` with `toEvent` counts back from an event's start: "when do I need to leave for my 3 pm?"
+- 🧭 **Travel checks.** `check_schedule_travel` walks through a day and flags back-to-back meetings you can't physically get between. Online meetings are skipped.
+- 📍 **Location reminders.** `locationTrigger` notifies you when you arrive at or leave a place.
+- 🏷️ **Real event locations.** New event locations are looked up on Apple Maps and stored with coordinates, so Calendar shows a map and travel time.
 
 ## 🧠 How it works
 
@@ -190,18 +201,21 @@ flowchart LR
         TS[tailscale serve<br/>HTTPS :443]
         S[apple-mcp<br/>127.0.0.1:3030]
         EK[(EventKit<br/>Calendar & Reminders)]
+        MK[MapKit]
         BAR[Menu bar app]
         LD[launchd agent]
     end
     A -- "Bearer token" --> S
     B -- "tailnet only" --> TS --> S
     S <--> EK
+    S <--> MK -- "search, routes, tiles" --> AM[(Apple Maps<br/>servers)]
     BAR -- "GET /stats" --> S
     BAR -- "on / off" --> LD --> S
 ```
 
 - **One process.** The server uses Network.framework for a minimal HTTP/1.1 listener and speaks MCP Streamable HTTP (stateless, JSON responses) on `/mcp`.
-- **EventKit does the real work.** Everything stays in Apple's own databases, which sync through iCloud as usual. apple-mcp keeps no copies or caches.
+- **EventKit does the real work.** Calendar and Reminders data stays in Apple's own databases, which sync through iCloud as usual. apple-mcp keeps no copies.
+- **MapKit for maps.** Place searches, routes and map images come from Apple Maps. No API key is needed. Results are cached in memory for a while (places for a day, travel times for 10 minutes), because Apple limits how many requests an app can make.
 - **launchd keeps it alive.** The server runs as the user agent `local.apple-mcp`, and the menu bar app as `local.apple-mcp-bar`. Both start at login.
 
 ## 🧰 Tools
@@ -218,6 +232,15 @@ flowchart LR
 | `create_event` | `title`, `start`, `end?`, `allDay?`, `calendar?`, `location?`, `notes?`, `url?` |
 | `update_event` | `id`, plus any of the create fields, `occurrenceStart?`, `span?` (`this`\|`future`) |
 | `delete_event` | `id`, `occurrenceStart?`, `span?` |
+| `search_places` | `query`, `near?`, `radiusKm?`, `limit?` |
+| `geocode` | `address`, `limit?` |
+| `reverse_geocode` | `latitude`, `longitude` |
+| `get_directions` | `from`, `to` or `toEvent`, `occurrenceStart?`, `transport?` (`automobile`\|`walking`\|`cycling`), `departAt?` or `arriveBy?`, `alternatives?`, `steps?` |
+| `get_eta` | `from`, `to` or `toEvent`, `occurrenceStart?`, `transport?` (adds `transit`), `departAt?` or `arriveBy?` |
+| `check_schedule_travel` | `start?` (default: today), `end?`, `calendars?`, `transport?`, `origin?`, `bufferMinutes?` (default 5) |
+| `map_snapshot` | `places?`, `center?`, `routeFrom?` + `routeTo?`, `transport?`, `spanKm?`, `width?`, `height?`, `style?` (`standard`\|`satellite`\|`hybrid`), `appearance?` |
+
+With maps on, `create_reminder`/`update_reminder` also take `locationTrigger` (`{ place, on: "arrive"|"leave", radiusMeters? }`, `null` removes it), and `create_event`/`update_event` take `geocodeLocation?` (default `true`).
 
 <details>
 <summary><b>Details: dates, paging, updates</b></summary>
@@ -228,6 +251,18 @@ flowchart LR
 - In updates, `null` clears an optional field.
 - For all-day events, a date-only `end` is inclusive.
 - `--read-only` leaves out the six write tools.
+
+</details>
+
+<details>
+<summary><b>Details: maps</b></summary>
+
+- A place can be an address, a place name ("Berlin Hauptbahnhof") or coordinates as `"lat,lon"`.
+- The server can't see where you are, so routes always need a `from`. Your assistant will ask, or use an event's location.
+- With `toEvent`, the destination is the event's location and arrival defaults to its start; the response includes `leaveBy`.
+- Apple Maps only gives apps transit *travel times*, not step-by-step transit routes. Use `get_eta` with `transport: "transit"`.
+- `map_snapshot` returns a JPEG with numbered pins (in the order of `places`) and an optional route line.
+- `--no-maps` leaves out the seven maps tools and the location fields above.
 
 </details>
 
@@ -259,6 +294,7 @@ Clients then use `https://<machine>.<tailnet>.ts.net/mcp` with the same bearer t
 - **Masked logs.** `install.sh` prints the full token once. After that, logs and `install.sh status` only show `AbCd…wXyZ`.
 - **No TLS on its own.** Keep the default localhost binding and let Tailscale (or a reverse proxy) provide HTTPS. LAN mode is plain HTTP.
 - **macOS privacy.** Calendar and Reminders access goes through the normal TCC prompts and can be revoked in System Settings → Privacy & Security.
+- **Maps lookups leave your Mac.** Unlike Calendar and Reminders, every maps call sends the places you ask about (searches, addresses, route endpoints, event locations being looked up) to Apple's map servers, the same way the Maps app does. apple-mcp never asks for your location. To keep everything on the Mac, use `--no-maps`.
 
 ## 🖥️ Running on a home server
 
@@ -279,14 +315,14 @@ swift build -c release
 .build/release/apple-mcp-bar                  # the menu bar app
 ```
 
-Server flags: `--host` (`APPLE_MCP_HOST`, default `127.0.0.1`), `--port` (`APPLE_MCP_PORT`, default `3030`), `--read-only` and `--rotate-token`.
+Server flags: `--host` (`APPLE_MCP_HOST`, default `127.0.0.1`), `--port` (`APPLE_MCP_PORT`, default `3030`), `--read-only`, `--no-maps` and `--rotate-token`.
 
 > [!IMPORTANT]
 > macOS ties Calendar and Reminders access to the exact binary. **Every rebuild means approving the permission dialogs again.** `install.sh` only replaces the installed binary when the build actually changed. When you run the server from a terminal, macOS asks for access on behalf of the terminal app instead.
 
 ```
 Sources/
-├── AppleMCP/        # the server: HTTP, MCP, EventKit, token, stats
+├── AppleMCP/        # the server: HTTP, MCP, EventKit, MapKit, token, stats
 └── AppleMCPBar/     # the SwiftUI menu bar app
 install.sh           # build + launchd install/uninstall/status
 ```
