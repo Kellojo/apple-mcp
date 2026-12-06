@@ -14,5 +14,7 @@
     <string>apple-mcp reads your calendar events to answer MCP requests.</string>
     <key>NSRemindersUsageDescription</key>
     <string>apple-mcp reads your reminders to answer MCP requests.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>apple-mcp reads your email in Mail to answer MCP requests.</string>
 </dict>
 </plist>

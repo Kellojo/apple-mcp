@@ -207,6 +207,8 @@ Re-running `install.sh` keeps the current network mode unless you pass a new one
   alert.
 - 📚 **Every calendar type.** iCloud, CalDAV, Exchange, subscribed and birthday calendars show
   up, each tagged with its type.
+- ✉️ **Apple Mail (opt-in).** With `--mail`, your assistant can list mailboxes, search mail and
+  read messages through Mail.app. It's read-only: nothing is sent, moved or marked as read.
 - 🛑 **Read-only and no-maps modes.** `--read-only` leaves out every write tool; `--no-maps`
   keeps everything on the Mac.
 
@@ -291,6 +293,9 @@ updates can target one occurrence or it and all later ones.
 | `get_eta` | `from`, `to` or `toEvent`, `occurrenceStart?`, `transport?` (adds `transit`), `departAt?` or `arriveBy?` |
 | `check_schedule_travel` | `start?` (default: today), `end?`, `calendars?`, `transport?`, `origin?`, `bufferMinutes?` (default 5) |
 | `map_snapshot` | `places?`, `center?`, `routeFrom?` + `routeTo?`, `transport?`, `spanKm?`, `width?`, `height?`, `style?` (`standard`\|`satellite`\|`hybrid`), `appearance?` |
+| `list_mailboxes` | `account?` |
+| `search_mail` | `query?`, `from?`, `subject?`, `after?`, `before?`, `unread?`, `flagged?`, `account?`, `mailboxes?`, `limit?`, `offset?` |
+| `get_message` | `account`, `mailbox`, `id` (all from `search_mail`), `maxChars?` (default 20000) |
 
 <details>
 <summary><b>Details: dates, paging, updates</b></summary>
@@ -324,6 +329,26 @@ updates can target one occurrence or it and all later ones.
 - `map_snapshot` returns a JPEG with numbered pins (in the order of `places`) and an optional
   route line. The view fits everything unless `spanKm` is set.
 - `--no-maps` leaves out the seven maps tools and the location fields above.
+
+</details>
+
+<details>
+<summary><b>Details: mail</b></summary>
+
+<br>
+
+- Mail tools are off by default. Start the server with `--mail` (or `./install.sh --mail`).
+- They script Mail.app, so Mail opens if it isn't running, and macOS asks once to let apple-mcp
+  control Mail (System Settings → Privacy & Security → Automation). No Full Disk Access and no
+  passwords are needed.
+- Only mail that Mail.app on this Mac has downloaded is visible. Accounts set up only on your
+  iPhone don't show up.
+- `search_mail` matches subjects and senders, not message bodies. Without `mailboxes`, it searches
+  every mailbox except Trash and Junk, and drops duplicates (like Gmail's "All Mail" copies).
+  Add `after`/`before` on large mailboxes: Mail filters by date itself, which is much faster.
+- Reading a message with `get_message` doesn't mark it as read.
+- Email text is written by other people. The tool descriptions tell the assistant to treat it as
+  data, and there is deliberately no tool that sends mail.
 
 </details>
 
