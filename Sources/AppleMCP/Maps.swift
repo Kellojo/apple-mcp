@@ -50,17 +50,18 @@ final class Maps {
         return CLLocationCoordinate2D(latitude: lat, longitude: lon)
     }
 
-    /// Searches Apple Maps for places and addresses, optionally biased towards a region.
-    func search(_ query: String, near: CLLocationCoordinate2D? = nil, radiusMeters: Double = 5000, pointsOfInterestOnly: Bool = false) async throws -> [MKMapItem] {
+    /// Searches Apple Maps for places and/or addresses, optionally biased towards a region.
+    func search(_ query: String, near: CLLocationCoordinate2D? = nil, radiusMeters: Double = 5000,
+                types: MKLocalSearch.ResultType = [.pointOfInterest, .address]) async throws -> [MKMapItem] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw ToolError("Empty place query") }
         let region = near.map { String(format: "@%.3f,%.3f/%.0f", $0.latitude, $0.longitude, radiusMeters) } ?? ""
-        let key = "\(pointsOfInterestOnly ? "poi" : "any"):\(trimmed.lowercased())\(region)"
+        let key = "\(types.rawValue):\(trimmed.lowercased())\(region)"
         if let hit = cachedPlaces(key) { return hit }
 
         let request = MKLocalSearch.Request()
         request.naturalLanguageQuery = trimmed
-        request.resultTypes = pointsOfInterestOnly ? .pointOfInterest : [.pointOfInterest, .address]
+        request.resultTypes = types
         if let near {
             request.region = MKCoordinateRegion(center: near, latitudinalMeters: radiusMeters * 2, longitudinalMeters: radiusMeters * 2)
         }
@@ -76,10 +77,32 @@ final class Maps {
         return items
     }
 
+    /// Candidates for a place query, best first. Address lookup favors matches near this Mac, so
+    /// "Potsdamer Platz, Berlin" can land on a street in a village called Berlin next door. Places
+    /// (points of interest) don't have that problem, so they come first unless the query has a
+    /// house number. With `all: false` it stops as soon as the preferred kind has a match.
+    func lookup(_ query: String, near: CLLocationCoordinate2D? = nil, all: Bool = true) async throws -> [MKMapItem] {
+        let hasNumber = query.rangeOfCharacter(from: .decimalDigits) != nil
+        let order: [MKLocalSearch.ResultType] = hasNumber ? [.address, .pointOfInterest] : [.pointOfInterest, .address]
+        var out: [MKMapItem] = []
+        for types in order {
+            for item in try await search(query, near: near, types: types) {
+                let c = Self.coordinate(of: item)
+                let duplicate = out.contains {
+                    let o = Self.coordinate(of: $0)
+                    return CLLocation(latitude: o.latitude, longitude: o.longitude).distance(from: CLLocation(latitude: c.latitude, longitude: c.longitude)) < 50
+                }
+                if !duplicate { out.append(item) }
+            }
+            if !all && !out.isEmpty { break }
+        }
+        return out
+    }
+
     /// Turns an address, place name or "lat,lon" into a single map item.
     func resolve(_ place: String, near: CLLocationCoordinate2D? = nil) async throws -> MKMapItem {
         if let c = Self.coordinate(place) { return Self.item(at: c, name: nil) }
-        guard let item = try await search(place, near: near).first else {
+        guard let item = try await lookup(place, near: near, all: false).first else {
             throw ToolError("Apple Maps found nothing for '\(place)'. Try a full address or \"lat,lon\" coordinates.")
         }
         return item

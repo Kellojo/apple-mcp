@@ -515,7 +515,7 @@ enum Tools {
 
         case "geocode":
             guard let address = string(args, "address") else { throw ToolError("address is required") }
-            let items = try await maps.search(address)
+            let items = try await maps.lookup(address)
             guard !items.isEmpty else { throw ToolError("No match for '\(address)'") }
             return ["query": address, "results": items.prefix(try limit(args, default: 3, max: 10)).map { Maps.placeInfo($0) }]
 
