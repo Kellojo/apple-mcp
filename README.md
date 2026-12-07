@@ -305,6 +305,7 @@ updates can target one occurrence or it and all later ones.
 | `get_verification_code`¹ ² | `fromDomain`, `sinceMinutes?` (max 15), `waitSeconds?` |
 | `create_draft`³ | `action?` (`new`\|`reply`\|`reply_all`\|`forward`), `ref?`, `account?`, `to?`, `cc?`, `bcc?`, `subject?`, `body` |
 | `update_mail`³ | `refs`, `action` (`mark_read`\|`mark_unread`\|`flag`\|`unflag`\|`archive`\|`move`\|`trash`), `mailbox?`, `dryRun?` |
+| `mark_mail`³ | `read`, `refs?` or filters (`query?`, `from?`, `to?`, `subject?`, `after?`, `before?`, `flagged?`, `category?`, `account?`, `mailboxes?`), `max?` (500), `dryRun?` |
 | `undo_mail_update`³ | `undoToken` |
 
 ¹ Needs Full Disk Access. ² Only with `--mail-codes`. ³ Only with `--mail-write` (and not `--read-only`).
@@ -371,7 +372,9 @@ updates can target one occurrence or it and all later ones.
   `get_verification_code` (code only, a named sender domain, last 15 minutes).
 - **Writing** (`--mail-write`). `create_draft` saves a draft in Mail and flags external and
   first-contact recipients, BCC and links; you send it yourself. `update_mail` changes up to 100
-  messages and returns an `undoToken` (kept in memory until the server restarts). There is no
+  messages and returns an `undoToken` (kept in memory until the server restarts). `mark_mail`
+  marks up to 2000 messages read or unread at once, by refs or by filter ("all newsletters in
+  INBOX older than a week"), touches only those not already in that state, and is undoable too. There is no
   send tool and no permanent delete.
 - **Limits.** Only mail Mail.app on this Mac has downloaded is visible. Mail can't archive Gmail
   messages by script, so `archive` refuses on Gmail. Each scripted draft also leaves a hidden copy

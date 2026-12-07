@@ -1,7 +1,7 @@
 import Foundation
 
 /// The Apple Mail tools (--mail). Read tools always; get_verification_code with --mail-codes;
-/// create_draft / update_mail / undo_mail_update with --mail-write (and not --read-only).
+/// create_draft / update_mail / mark_mail / undo_mail_update with --mail-write (and not --read-only).
 /// There is deliberately no tool that sends mail.
 enum MailTools {
     static var writeEnabled = false
@@ -153,8 +153,26 @@ enum MailTools {
             "annotations": write.merging(["idempotentHint": true]) { $1 },
         ],
         [
+            "name": "mark_mail", "title": "Mark emails read or unread",
+            "description": "Mark many emails read or unread at once: pass refs, or search filters (same meaning as search_mail) to mark everything that matches. Only messages not already in that state are changed. Use dryRun first to see how many match. Returns an undoToken.",
+            "inputSchema": ["type": "object", "properties": [
+                "read": ["type": "boolean", "description": "true = mark read, false = mark unread."],
+                "refs": ["type": "array", "items": ["type": "string"], "minItems": 1, "maxItems": 2000, "description": "Message refs. Omit to use the filters."],
+                "query": ["type": "string"], "from": ["type": "string"], "to": ["type": "string"], "subject": ["type": "string"],
+                "after": date.merging(["description": "Received after this ISO 8601 date/time."]) { $1 },
+                "before": date.merging(["description": "Received before this ISO 8601 date/time, e.g. to mark everything older than a week."]) { $1 },
+                "flagged": ["type": "boolean"],
+                "category": ["type": "array", "items": ["type": "string", "enum": MailText.categories], "description": "(FDA) e.g. [\"newsletter\", \"notification\"]."],
+                "account": ["type": "string", "description": "Account name or address. Omit for all."],
+                "mailboxes": ["type": "array", "items": ["type": "string"], "description": "Mailbox paths or names, e.g. [\"INBOX\"]."],
+                "max": ["type": "integer", "minimum": 1, "maximum": 2000, "default": 500, "description": "Most messages to change in one call."],
+                "dryRun": ["type": "boolean", "default": false, "description": "Count the matches and show a sample without changing anything."],
+            ], "required": ["read"]],
+            "annotations": write.merging(["idempotentHint": true]) { $1 },
+        ],
+        [
             "name": "undo_mail_update", "title": "Undo email update",
-            "description": "Reverse an update_mail call with its undoToken (read/flag state and mailbox). Tokens last until the server restarts.",
+            "description": "Reverse an update_mail or mark_mail call with its undoToken (read/flag state and mailbox). Tokens last until the server restarts.",
             "inputSchema": ["type": "object", "properties": ["undoToken": ["type": "string"]], "required": ["undoToken"]],
             "annotations": write,
         ],
@@ -224,6 +242,21 @@ enum MailTools {
         case "update_mail":
             return try await mail.update(refs: try a.strings("refs") ?? [], action: try a.required("action"),
                                          mailbox: a.string("mailbox"), dryRun: try a.bool("dryRun") ?? false)
+        case "mark_mail":
+            let maxCount = try a.int("max", default: 500, min: 1, max: 2000)
+            let refs = try a.strings("refs")
+            var f = MailStore.Filter()
+            f.query = a.string("query"); f.from = a.string("from"); f.to = a.string("to"); f.subject = a.string("subject")
+            f.after = try a.date("after"); f.before = try a.date("before"); f.flagged = try a.bool("flagged")
+            f.categories = try a.strings("category"); f.mailboxes = try a.strings("mailboxes")
+            if let bad = f.categories?.first(where: { !MailText.categories.contains($0) }) { throw ToolError("Unknown category '\(bad)'") }
+            let hasFilter = [f.query, f.from, f.to, f.subject, a.string("account")].contains { $0 != nil }
+                || f.after != nil || f.before != nil || f.flagged != nil || f.categories != nil || f.mailboxes != nil
+            if refs != nil && hasFilter { throw ToolError("Pass refs or filters, not both") }
+            if refs == nil && !hasFilter { throw ToolError("Pass refs or at least one filter (e.g. mailboxes: [\"INBOX\"])") }
+            guard let read = try a.bool("read") else { throw ToolError("read is required") }
+            return try await mail.mark(read: read, refs: refs, filter: refs == nil ? f : nil, account: a.string("account"),
+                                       max: refs == nil ? maxCount : 2000, dryRun: try a.bool("dryRun") ?? false)
         case "undo_mail_update":
             return try await mail.undo(token: try a.required("undoToken"))
         case "debug_mail_schema":

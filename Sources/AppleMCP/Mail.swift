@@ -488,24 +488,89 @@ actor Mail {
         }
         let changed = out["changed"] as? [[String: Any]] ?? []
         var result: [String: Any] = ["action": action, "changed": changed.map { $0.filter { $0.key != "before" } }, "failed": out["failed"] ?? []]
-        let undoable = changed.compactMap { $0["before"] as? [String: Any] }
-        if !undoable.isEmpty {
-            let token = "u" + UUID().uuidString.prefix(8).lowercased()
-            undo[token] = undoable
-            if undo.count > 50 { undo.removeValue(forKey: undo.keys.first!) }
-            result["undoToken"] = token
-            result["undoNote"] = "Pass undoToken to undo_mail_update to reverse this (until the server restarts)."
-        }
+        rememberUndo(changed.compactMap { $0["before"] as? [String: Any] }, in: &result)
         if ["archive", "move", "trash"].contains(action), !changed.isEmpty { result["hint"] = "Moved messages get new refs; search again to find them." }
+        accountCache = nil
+        return result
+    }
+
+    private func rememberUndo(_ undoable: [[String: Any]], in result: inout [String: Any]) {
+        guard !undoable.isEmpty else { return }
+        let token = "u" + UUID().uuidString.prefix(8).lowercased()
+        undo[token] = undoable
+        if undo.count > 50 { undo.removeValue(forKey: undo.keys.first!) }
+        result["undoToken"] = token
+        result["undoNote"] = "Pass undoToken to undo_mail_update to reverse this (until the server restarts)."
+    }
+
+    /// Bulk read/unread, by refs or by search filter. Only messages not already in that state are touched.
+    func mark(read: Bool, refs: [String]?, filter: MailStore.Filter?, account: String?, max: Int, dryRun: Bool) async throws -> [String: Any] {
+        var picked: [[String: Any]] = []
+        var total = 0
+        if let refs {
+            guard !refs.isEmpty, refs.count <= max else { throw ToolError("Pass 1–\(max) refs") }
+            picked = refs.map { ["ref": $0] }
+            total = refs.count
+        } else if var f = filter {
+            f.unread = read   // mark_read picks unread mail, and vice versa
+            f.limit = 100
+            f.offset = 0
+            while picked.count < max {
+                let page = try await search(f, account: account)
+                let items = page["messages"] as? [[String: Any]] ?? []
+                total = page["total"] as? Int ?? total
+                picked += items.prefix(max - picked.count).map { item in
+                    ["ref": item["ref"] ?? "", "from": item["from"] ?? "", "subject": item["subject"] ?? "", "date": item["date"] ?? ""]
+                }
+                if items.count < f.limit { break }
+                f.offset += items.count
+            }
+        } else {
+            throw ToolError("Pass refs or at least one filter")
+        }
+        var result: [String: Any] = ["read": read, "matched": total, "selected": picked.count]
+        if total > picked.count { result["remaining"] = total - picked.count; result["hint"] = "Only the first \(picked.count) were selected; call again for the rest." }
+        if dryRun {
+            result["dryRun"] = true
+            result["sample"] = Array(picked.prefix(10))
+            return result
+        }
+        var items: [[String: Any]] = [], failed: [[String: Any]] = []
+        for p in picked {
+            let ref = p["ref"] as? String ?? ""
+            do {
+                let a = try await address(ref)
+                items.append(["ref": ref, "account": a.account, "mailbox": a.mailbox, "id": a.id])
+            } catch { failed.append(["ref": ref, "error": "\(error)"]) }
+        }
+        var changed: [[String: Any]] = [], unchanged = 0
+        for start in stride(from: 0, to: items.count, by: 250) {
+            let chunk = Array(items[start..<min(start + 250, items.count)])
+            guard let out = try await run("mark", ["items": chunk, "read": read]) as? [String: Any] else { throw ToolError("Unexpected reply from Mail") }
+            changed += out["changed"] as? [[String: Any]] ?? []
+            failed += out["failed"] as? [[String: Any]] ?? []
+            unchanged += out["unchanged"] as? Int ?? 0
+        }
+        result["changed"] = changed.count
+        result["alreadyInState"] = unchanged
+        result["failed"] = failed
+        rememberUndo(changed.compactMap { $0["before"] as? [String: Any] }, in: &result)
         accountCache = nil
         return result
     }
 
     func undo(token: String) async throws -> [String: Any] {
         guard let items = undo[token] else { throw ToolError("Unknown or expired undoToken '\(token)'.") }
-        guard let out = try await run("restore", ["items": items]) as? [String: Any] else { throw ToolError("Unexpected reply from Mail") }
+        var restored: [Any] = [], failed: [Any] = []
+        for start in stride(from: 0, to: items.count, by: 250) {
+            let chunk = Array(items[start..<min(start + 250, items.count)])
+            guard let out = try await run("restore", ["items": chunk]) as? [String: Any] else { throw ToolError("Unexpected reply from Mail") }
+            restored += out["restored"] as? [Any] ?? []
+            failed += out["failed"] as? [Any] ?? []
+        }
         undo.removeValue(forKey: token)
-        return ["restored": out["restored"] ?? [], "failed": out["failed"] ?? []]
+        if items.count > 20 { return ["restored": restored.count, "failed": failed] }
+        return ["restored": restored, "failed": failed]
     }
 
     private func pageOutput(_ items: [[String: Any]], total: Int, offset: Int, key: String) -> [String: Any] {
@@ -848,17 +913,56 @@ actor Mail {
         return { changed: changed, failed: failed };
       },
 
+      mark(M, a) {
+        const changed = [], failed = [], groups = {};
+        let unchanged = 0;
+        for (const it of a.items) (groups[it.account + "\u0001" + it.mailbox] = groups[it.account + "\u0001" + it.mailbox] || []).push(it);
+        for (const k in groups) {
+          const its = groups[k];
+          let mb;
+          try {
+            const hit = findBox(boxesOf(accounts(M, its[0].account)[0]), its[0].mailbox);
+            if (!hit.length) fail("No mailbox '" + its[0].mailbox + "' in '" + its[0].account + "'.");
+            mb = hit[0].mb;
+          } catch (e) {
+            for (const it of its) failed.push({ ref: it.ref, error: String((e && e.message) || e) });
+            continue;
+          }
+          for (const it of its) {
+            try {
+              const m = mb.messages.byId(it.id);
+              const was = m.readStatus();
+              if (was === a.read) { unchanged++; continue; }
+              m.readStatus = a.read;
+              changed.push({ ref: it.ref, before: { account: it.account, id: it.id, messageId: m.messageId(), read: was,
+                                                    flagged: m.flaggedStatus(), from: it.mailbox, to: it.mailbox } });
+            } catch (e) {
+              failed.push({ ref: it.ref, error: "Message not found (moved or deleted?): " + String((e && e.message) || e) });
+            }
+          }
+        }
+        return { changed: changed, failed: failed, unchanged: unchanged };
+      },
+
       restore(M, a) {
-        const restored = [], failed = [];
+        const restored = [], failed = [], boxCache = {};
         for (const b of a.items) {
           try {
-            const acct = accounts(M, b.account)[0];
-            const boxes = boxesOf(acct);
-            const now = findBox(boxes, b.to)[0];
+            const key = b.account + "\u0001" + b.to;
+            if (!boxCache[key]) {
+              const boxes = boxesOf(accounts(M, b.account)[0]);
+              boxCache[key] = { boxes: boxes, now: findBox(boxes, b.to)[0] };
+            }
+            const boxes = boxCache[key].boxes, now = boxCache[key].now;
             if (!now) fail("No mailbox " + b.to);
-            const hits = now.mb.messages.whose({ messageId: b.messageId })();
-            if (!hits.length) fail("Message not found in " + b.to);
-            const m = hits[0];
+            let m = null;
+            // Same mailbox and a known id: direct lookup, no whose-scan.
+            if (b.id && lower(b.to) === lower(b.from)) { const c = now.mb.messages.byId(b.id); if (c.exists()) m = c; }
+            if (!m) {
+              const hits = now.mb.messages.whose({ messageId: b.messageId })();
+              if (!hits.length) fail("Message not found in " + b.to);
+              m = hits[0];
+            }
             m.readStatus = b.read;
             m.flaggedStatus = b.flagged;
             if (lower(b.to) !== lower(b.from)) {
