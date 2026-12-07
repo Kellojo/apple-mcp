@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Install apple-mcp as a launchd user agent: starts at login, restarts if it stops.
 #
-#   ./install.sh [install] [--host 127.0.0.1] [--port 3030] [--lan|--tailscale-only] [--read-only] [--no-maps] [--mail] [--no-menubar]
+#   ./install.sh [install] [--host 127.0.0.1] [--port 3030] [--lan|--tailscale-only] [--read-only] [--no-maps] [--mail] [--mail-accounts a,b] [--mail-write] [--mail-codes] [--no-menubar]
 #                                                               build, install and (re)start
 #   ./install.sh uninstall                                      stop and remove the agent
 #   ./install.sh status                                         show state, token and recent log
@@ -39,7 +39,8 @@ install)
       --port) port="$2"; shift 2 ;;
       --read-only) extra+="    <string>--read-only</string>"$'\n'; shift ;;
       --no-maps) extra+="    <string>--no-maps</string>"$'\n'; shift ;;
-      --mail) extra+="    <string>--mail</string>"$'\n'; shift ;;
+      --mail|--mail-write|--mail-codes) extra+="    <string>$1</string>"$'\n'; shift ;;
+      --mail-accounts) extra+="    <string>--mail-accounts</string><string>$2</string>"$'\n'; shift 2 ;;
       --no-menubar) menubar=0; shift ;;
       *) echo "unknown option $1" >&2; exit 1 ;;
     esac
@@ -153,5 +154,5 @@ status)
   ;;
 
 *)
-  echo "usage: $0 [install|uninstall|status] [--host H] [--port P] [--lan|--tailscale-only] [--read-only] [--no-maps] [--mail] [--no-menubar]" >&2; exit 1 ;;
+  echo "usage: $0 [install|uninstall|status] [--host H] [--port P] [--lan|--tailscale-only] [--read-only] [--no-maps] [--mail] [--mail-accounts a,b] [--mail-write] [--mail-codes] [--no-menubar]" >&2; exit 1 ;;
 esac

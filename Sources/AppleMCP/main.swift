@@ -27,17 +27,26 @@ while let arg = argv.next() {
     case "--read-only": Tools.writeEnabled = false
     case "--no-maps": Tools.mapsEnabled = false
     case "--mail": Tools.mailEnabled = true
+    case "--mail-write": Tools.mailEnabled = true; MailTools.writeEnabled = true
+    case "--mail-codes": Tools.mailEnabled = true; Mail.codesEnabled = true
+    case "--mail-accounts":
+        guard let v = argv.next() else { fail("--mail-accounts needs a comma-separated list") }
+        Mail.allowedAccounts = v.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        Tools.mailEnabled = true
     case "-h", "--help":
         print("""
         apple-mcp \(MCPServer.version) — MCP server for Apple Calendar, Reminders, Maps & Mail
 
-        Usage: apple-mcp [--host 127.0.0.1] [--port 3030] [--read-only] [--no-maps] [--mail] [--rotate-token]
+        Usage: apple-mcp [--host 127.0.0.1] [--port 3030] [--read-only] [--no-maps] [--mail] [--mail-accounts a,b] [--mail-write] [--mail-codes] [--rotate-token]
 
           --host          Interface to bind (env APPLE_MCP_HOST, default 127.0.0.1)
           --port          Port to listen on (env APPLE_MCP_PORT, default 3030)
           --read-only     Only expose the list_* tools (no create/update/delete)
           --no-maps       Leave out the Apple Maps tools and location lookups (nothing is sent to Apple Maps)
           --mail          Add read-only Apple Mail tools (scripts Mail.app; macOS asks for Automation access)
+          --mail-accounts Only these Mail accounts (names or email addresses, comma-separated); implies --mail
+          --mail-write    Add create_draft, update_mail and undo_mail_update (no send tool exists); implies --mail
+          --mail-codes    Show codes and links in security mail and add get_verification_code; implies --mail
           --rotate-token  Replace the stored bearer token with a new one
         """)
         exit(0)
@@ -76,6 +85,7 @@ server.start(onReady: {
     """)
     // Ask for permissions right away (without blocking the listener) so the macOS
     // prompts appear at launch rather than on the first request.
+    if Tools.mailEnabled { Task { await Tools.mail.warmUp() } }
     Task {
         await data.requestAccess(.event)
         await data.requestAccess(.reminder)

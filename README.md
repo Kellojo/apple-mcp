@@ -36,7 +36,7 @@
 apple-mcp is a small [Model Context Protocol](https://modelcontextprotocol.io) server that runs on
 your Mac. It lets Claude or any other MCP client read and update **Apple Calendar** and
 **Reminders** through EventKit, and look things up in **Apple Maps** through MapKit: places,
-addresses, routes, travel times and map images.
+addresses, routes and travel times.
 
 Because it uses Apple's own frameworks, your calendars and lists stay in Apple's databases and
 keep syncing through iCloud as usual. A menu bar app shows what the server is doing. **It's one
@@ -148,8 +148,7 @@ Re-running `install.sh` keeps the current network mode unless you pass a new one
     <td width="50%" valign="top">
       <h3>🗺️ Apple Maps built in</h3>
       Search places, look up addresses, and get routes for driving, walking or cycling with
-      traffic-aware times, tolls and turn-by-turn steps. <code>map_snapshot</code> draws it:
-      numbered pins and the route line, light or dark, standard or satellite.
+      traffic-aware times, tolls and turn-by-turn steps.
       <br><br>
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/map-route-dark.jpg">
@@ -207,8 +206,9 @@ Re-running `install.sh` keeps the current network mode unless you pass a new one
   alert.
 - 📚 **Every calendar type.** iCloud, CalDAV, Exchange, subscribed and birthday calendars show
   up, each tagged with its type.
-- ✉️ **Apple Mail (opt-in).** With `--mail`, your assistant can list mailboxes, search mail and
-  read messages through Mail.app. It's read-only: nothing is sent, moved or marked as read.
+- ✉️ **Apple Mail (opt-in).** With `--mail`, your assistant can search mail (including message
+  bodies), read messages, whole threads and attachments, and see what still needs a reply. With
+  `--mail-write` it can save drafts and organize mail, with undo. Nothing can ever be sent.
 - 🛑 **Read-only and no-maps modes.** `--read-only` leaves out every write tool; `--no-maps`
   keeps everything on the Mac.
 
@@ -259,7 +259,7 @@ updates can target one occurrence or it and all later ones.
 
 ### Maps
 
-- **MapKit, no API key.** Place searches, routes, travel times and map images come from Apple
+- **MapKit, no API key.** Place searches, routes and travel times come from Apple
   Maps.
 - **Smart lookups.** A place can be an address, a place name ("Berlin Hauptbahnhof") or
   `"lat,lon"`. Queries without a house number are matched against places first, so "Potsdamer
@@ -292,10 +292,19 @@ updates can target one occurrence or it and all later ones.
 | `get_directions` | `from`, `to` or `toEvent`, `occurrenceStart?`, `transport?` (`automobile`\|`walking`\|`cycling`), `departAt?` or `arriveBy?`, `alternatives?`, `steps?` |
 | `get_eta` | `from`, `to` or `toEvent`, `occurrenceStart?`, `transport?` (adds `transit`), `departAt?` or `arriveBy?` |
 | `check_schedule_travel` | `start?` (default: today), `end?`, `calendars?`, `transport?`, `origin?`, `bufferMinutes?` (default 5) |
-| `map_snapshot` | `places?`, `center?`, `routeFrom?` + `routeTo?`, `transport?`, `spanKm?`, `width?`, `height?`, `style?` (`standard`\|`satellite`\|`hybrid`), `appearance?` |
 | `list_mailboxes` | `account?` |
-| `search_mail` | `query?`, `from?`, `subject?`, `after?`, `before?`, `unread?`, `flagged?`, `account?`, `mailboxes?`, `limit?`, `offset?` |
-| `get_message` | `account`, `mailbox`, `id` (all from `search_mail`), `maxChars?` (default 20000) |
+| `search_mail` | `query?`, `from?`, `to?`¹, `participants?`¹, `subject?`, `after?`, `before?`, `unread?`, `flagged?`, `hasAttachment?`¹, `category?`¹, `needsReply?`¹, `account?`, `mailboxes?`, `responseFormat?`, `limit?`, `offset?` |
+| `get_message` | `ref`, `offset?`, `maxChars?` (default 8000), `stripQuoted?`, `extract?` (`links`, `dates`, `phones`, `addresses`, `amounts`, `tracking`, `codes`) |
+| `get_thread`¹ | `ref` (thread or message), `newestFirst?`, `offset?`, `maxMessages?`, `maxCharsPerMessage?`, `stripQuoted?` |
+| `get_attachment`¹ | `ref`, `mode?` (`metadata`\|`text`), `offset?`, `maxChars?` |
+| `get_mail_changes`¹ | `cursor?`, `limit?` |
+| `check_mail`¹ | `kind` (`reply_received`\|`message_arrived`\|`already_sent`), `ref?`, `from?`, `to?`, `subject?`, `query?`, `since?`, `waitSeconds?` |
+| `get_verification_code`¹ ² | `fromDomain`, `sinceMinutes?` (max 15), `waitSeconds?` |
+| `create_draft`³ | `action?` (`new`\|`reply`\|`reply_all`\|`forward`), `ref?`, `account?`, `to?`, `cc?`, `bcc?`, `subject?`, `body` |
+| `update_mail`³ | `refs`, `action` (`mark_read`\|`mark_unread`\|`flag`\|`unflag`\|`archive`\|`move`\|`trash`), `mailbox?`, `dryRun?` |
+| `undo_mail_update`³ | `undoToken` |
+
+¹ Needs Full Disk Access. ² Only with `--mail-codes`. ³ Only with `--mail-write` (and not `--read-only`).
 
 <details>
 <summary><b>Details: dates, paging, updates</b></summary>
@@ -326,9 +335,7 @@ updates can target one occurrence or it and all later ones.
   nothing is found, the plain text is kept and the response says so.
 - `check_schedule_travel` marks each trip `ok`, `tight` (within the buffer), `conflict` (not
   enough time) or `overlap`, and gives `leaveBy` for the first event when you pass an `origin`.
-- `map_snapshot` returns a JPEG with numbered pins (in the order of `places`) and an optional
-  route line. The view fits everything unless `spanKm` is set.
-- `--no-maps` leaves out the seven maps tools and the location fields above.
+- `--no-maps` leaves out the six maps tools and the location fields above.
 
 </details>
 
@@ -337,18 +344,35 @@ updates can target one occurrence or it and all later ones.
 
 <br>
 
-- Mail tools are off by default. Start the server with `--mail` (or `./install.sh --mail`).
-- They script Mail.app, so Mail opens if it isn't running, and macOS asks once to let apple-mcp
-  control Mail (System Settings → Privacy & Security → Automation). No Full Disk Access and no
-  passwords are needed.
-- Only mail that Mail.app on this Mac has downloaded is visible. Accounts set up only on your
-  iPhone don't show up.
-- `search_mail` matches subjects and senders, not message bodies. Without `mailboxes`, it searches
-  every mailbox except Trash and Junk, and drops duplicates (like Gmail's "All Mail" copies).
-  Add `after`/`before` on large mailboxes: Mail filters by date itself, which is much faster.
-- Reading a message with `get_message` doesn't mark it as read.
-- Email text is written by other people. The tool descriptions tell the assistant to treat it as
-  data, and there is deliberately no tool that sends mail.
+- **Off by default.** Start the server with `--mail` (or `./install.sh --mail`). Add
+  `--mail-accounts you@example.com,Work` to expose only some accounts; the others are invisible to
+  every tool and never indexed.
+- **Two levels of access.**
+  - With only the Automation permission (macOS asks the first time), the tools script Mail.app:
+    list mailboxes, search subjects and senders, read messages.
+  - With **Full Disk Access** for the apple-mcp binary, they also read Mail's own database and
+    message files. That adds body search, recipients, categories, needs-reply, threads,
+    attachments, change cursors and checks. A full-text index of the allowed accounts is kept in
+    `~/Library/Application Support/apple-mcp/mail-index.sqlite`.
+- **Searching.** `query` matches subject, sender and body. Every word must appear, word beginnings
+  match, and accents and case are ignored. Without `mailboxes`, Trash and Junk are skipped and
+  duplicates (Gmail's All Mail) are dropped. Results are short: `ref`, `threadRef`, sender,
+  subject, date, a snippet, `category` and `awaitingReplyFrom` (`me`, `them` or `none`).
+- **Categories** (`security`, `invite`, `shipping`, `receipt`, `newsletter`, `notification`,
+  `personal`) come from rules on headers, subjects and Mail's own signals. There's no model.
+- **Reading.** Bodies are plain text, with hidden HTML text and invisible characters removed, and
+  are marked as untrusted. Long bodies are cut with a `[TRUNCATED …]` marker and continue with
+  `offset`; threads report `omittedCount`. Reading never marks mail as read.
+- **Security mail.** Sign-in, verification and password-reset mail is searchable, but its codes
+  and links are hidden unless the server runs with `--mail-codes`, which also adds
+  `get_verification_code` (code only, a named sender domain, last 15 minutes).
+- **Writing** (`--mail-write`). `create_draft` saves a draft in Mail and flags external and
+  first-contact recipients, BCC and links; you send it yourself. `update_mail` changes up to 100
+  messages and returns an `undoToken` (kept in memory until the server restarts). There is no
+  send tool and no permanent delete.
+- **Limits.** Only mail Mail.app on this Mac has downloaded is visible. Mail can't archive Gmail
+  messages by script, so `archive` refuses on Gmail. Each scripted draft also leaves a hidden copy
+  open inside Mail until Mail quits.
 
 </details>
 
@@ -438,7 +462,7 @@ Sources/
 │   ├── HTTPServer.swift   # minimal HTTP/1.1 listener (Network.framework)
 │   ├── MCP.swift          # JSON-RPC, tool definitions and dispatch
 │   ├── AppleData.swift    # EventKit: calendars, events, reminders
-│   ├── Maps.swift         # MapKit: places, routes, travel checks, map images
+│   ├── Maps.swift         # MapKit: places, routes, travel checks
 │   ├── Stats.swift        # usage counters for the menu bar app
 │   └── Token.swift        # bearer token
 └── AppleMCPBar/     # the SwiftUI menu bar app
@@ -446,7 +470,7 @@ install.sh           # build + launchd install/uninstall/status
 ```
 
 Screenshots in `docs/screenshots/` come in light and dark versions, and GitHub shows the one that
-matches the reader's theme. The map images are rendered with `map_snapshot` itself.
+matches the reader's theme.
 
 ## 🤝 Contributing
 

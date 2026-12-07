@@ -4,7 +4,7 @@ import CoreLocation
 import EventKit
 import MapKit
 
-/// Apple Maps lookups through MapKit: place search, geocoding, routes, travel times and map images.
+/// Apple Maps lookups through MapKit: place search, geocoding, routes and travel times.
 /// Unlike EventKit, every lookup is a request to Apple's servers. Results are cached in memory only.
 final class Maps {
     // MARK: Cache (Apple throttles MapKit requests per app)
@@ -191,108 +191,6 @@ final class Maps {
             }
             throw Self.friendly(error)
         }
-    }
-
-    // MARK: Map images
-
-    struct Pin { let coordinate: CLLocationCoordinate2D; let label: String }
-
-    /// Renders a map with numbered pins and an optional route line, returned as JPEG data.
-    func snapshot(center: CLLocationCoordinate2D?, pins: [Pin], route: MKPolyline?, spanMeters: Double?, width: Int, height: Int, style: String, dark: Bool) async throws -> Data {
-        let options = MKMapSnapshotter.Options()
-        options.size = NSSize(width: width, height: height)
-        options.mapRect = Self.visibleRect(center: center, pins: pins.map(\.coordinate), route: route, spanMeters: spanMeters, aspect: Double(width) / Double(height))
-        switch style {
-        case "standard": options.preferredConfiguration = MKStandardMapConfiguration()
-        case "satellite": options.preferredConfiguration = MKImageryMapConfiguration()
-        case "hybrid": options.preferredConfiguration = MKHybridMapConfiguration()
-        default: throw ToolError("style must be one of: standard, satellite, hybrid")
-        }
-        options.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-
-        let snapshot: MKMapSnapshotter.Snapshot
-        do {
-            snapshot = try await MKMapSnapshotter(options: options).start()
-        } catch {
-            throw Self.friendly(error)
-        }
-        guard let base = snapshot.image.cgImage(forProposedRect: nil, context: nil, hints: nil),
-              let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        else { throw ToolError("Could not render the map image") }
-
-        // Draw at 1x in the requested size. On macOS, snapshot points already use CGContext's bottom-left origin.
-        ctx.draw(base, in: CGRect(x: 0, y: 0, width: width, height: height))
-        let toContext = { (c: CLLocationCoordinate2D) -> CGPoint in snapshot.point(for: c) }
-
-        if let route, route.pointCount > 1 {
-            let points = route.points()
-            ctx.beginPath()
-            ctx.move(to: toContext(points[0].coordinate))
-            for i in 1..<route.pointCount { ctx.addLine(to: toContext(points[i].coordinate)) }
-            ctx.setLineJoin(.round)
-            ctx.setLineCap(.round)
-            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.9).cgColor)
-            ctx.setLineWidth(8)
-            ctx.replacePathWithStrokedPath()
-            ctx.fillPath()
-            ctx.beginPath()
-            ctx.move(to: toContext(points[0].coordinate))
-            for i in 1..<route.pointCount { ctx.addLine(to: toContext(points[i].coordinate)) }
-            ctx.setStrokeColor(NSColor.systemBlue.cgColor)
-            ctx.setLineWidth(5)
-            ctx.strokePath()
-        }
-
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
-        let radius: CGFloat = 12
-        for pin in pins {
-            let p = toContext(pin.coordinate)
-            let circle = CGRect(x: p.x - radius, y: p.y - radius, width: radius * 2, height: radius * 2)
-            ctx.setFillColor(NSColor.systemRed.cgColor)
-            ctx.fillEllipse(in: circle)
-            ctx.setStrokeColor(NSColor.white.cgColor)
-            ctx.setLineWidth(2.5)
-            ctx.strokeEllipse(in: circle)
-            let text = NSAttributedString(string: pin.label, attributes: [
-                .font: NSFont.boldSystemFont(ofSize: pin.label.count > 1 ? 11 : 13),
-                .foregroundColor: NSColor.white,
-            ])
-            let size = text.size()
-            text.draw(at: CGPoint(x: p.x - size.width / 2, y: p.y - size.height / 2))
-        }
-        NSGraphicsContext.restoreGraphicsState()
-
-        guard let image = ctx.makeImage(),
-              let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.85])
-        else { throw ToolError("Could not encode the map image") }
-        return jpeg
-    }
-
-    /// The map area to show: an explicit span around the center, or everything with some padding,
-    /// stretched to the image's aspect ratio so nothing gets cropped.
-    private static func visibleRect(center: CLLocationCoordinate2D?, pins: [CLLocationCoordinate2D], route: MKPolyline?, spanMeters: Double?, aspect: Double) -> MKMapRect {
-        var rect: MKMapRect
-        if let spanMeters, let mid = center ?? pins.first ?? route.map({ MKMapPoint(x: $0.boundingMapRect.midX, y: $0.boundingMapRect.midY).coordinate }) {
-            let side = spanMeters * MKMapPointsPerMeterAtLatitude(mid.latitude)
-            let p = MKMapPoint(mid)
-            rect = MKMapRect(x: p.x - side / 2, y: p.y - side / 2, width: side, height: side)
-        } else {
-            let all = pins + (center.map { [$0] } ?? [])
-            rect = all.reduce(route?.boundingMapRect ?? .null) { r, c in r.union(MKMapRect(origin: MKMapPoint(c), size: MKMapSize(width: 0, height: 0))) }
-            let minimum = 1500 * MKMapPointsPerMeterAtLatitude(all.first?.latitude ?? 0)  // ~1.5 km for a single place
-            let w = max(rect.width * 1.3, minimum), h = max(rect.height * 1.3, minimum)
-            rect = MKMapRect(x: rect.midX - w / 2, y: rect.midY - h / 2, width: w, height: h)
-        }
-        if rect.width / rect.height < aspect {
-            let w = rect.height * aspect
-            rect = MKMapRect(x: rect.midX - w / 2, y: rect.minY, width: w, height: rect.height)
-        } else {
-            let h = rect.width / aspect
-            rect = MKMapRect(x: rect.minX, y: rect.midY - h / 2, width: rect.width, height: h)
-        }
-        return rect
     }
 
     // MARK: Map items
