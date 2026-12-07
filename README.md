@@ -209,6 +209,9 @@ Re-running `install.sh` keeps the current network mode unless you pass a new one
 - ✉️ **Apple Mail (opt-in).** With `--mail`, your assistant can search mail (including message
   bodies), read messages, whole threads and attachments, and see what still needs a reply. With
   `--mail-write` it can save drafts and organize mail, with undo. Nothing can ever be sent.
+- 🎚️ **Source switches.** The menu bar app has a switch each for Calendar, Reminders, Maps and
+  Mail; turning one off restarts the server without those tools (`--no-calendar`,
+  `--no-reminders`, `--no-maps`, `--no-mail`).
 - 🛑 **Read-only and no-maps modes.** `--read-only` leaves out every write tool; `--no-maps`
   keeps everything on the Mac.
 

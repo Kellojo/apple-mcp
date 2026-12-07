@@ -38,7 +38,7 @@ install)
       --tailscale-only) host="127.0.0.1"; shift ;;
       --port) port="$2"; shift 2 ;;
       --read-only) extra+="    <string>--read-only</string>"$'\n'; shift ;;
-      --no-maps) extra+="    <string>--no-maps</string>"$'\n'; shift ;;
+      --no-maps|--no-calendar|--no-reminders|--no-mail) extra+="    <string>$1</string>"$'\n'; shift ;;
       --mail|--mail-write|--mail-codes) extra+="    <string>$1</string>"$'\n'; shift ;;
       --mail-accounts) extra+="    <string>--mail-accounts</string><string>$2</string>"$'\n'; shift 2 ;;
       --no-menubar) menubar=0; shift ;;

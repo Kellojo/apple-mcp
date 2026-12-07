@@ -13,6 +13,7 @@ func fail(_ message: String) -> Never {
 var host = ProcessInfo.processInfo.environment["APPLE_MCP_HOST"] ?? "127.0.0.1"
 var port = UInt16(ProcessInfo.processInfo.environment["APPLE_MCP_PORT"] ?? "") ?? 3030
 var rotate = false
+var noMail = false
 
 var argv = CommandLine.arguments.dropFirst().makeIterator()
 while let arg = argv.next() {
@@ -26,6 +27,9 @@ while let arg = argv.next() {
     case "--rotate-token": rotate = true
     case "--read-only": Tools.writeEnabled = false
     case "--no-maps": Tools.mapsEnabled = false
+    case "--no-calendar": Tools.calendarEnabled = false
+    case "--no-reminders": Tools.remindersEnabled = false
+    case "--no-mail": noMail = true
     case "--mail": Tools.mailEnabled = true
     case "--mail-write": Tools.mailEnabled = true; MailTools.writeEnabled = true
     case "--mail-codes": Tools.mailEnabled = true; Mail.codesEnabled = true
@@ -37,12 +41,15 @@ while let arg = argv.next() {
         print("""
         apple-mcp \(MCPServer.version) — MCP server for Apple Calendar, Reminders, Maps & Mail
 
-        Usage: apple-mcp [--host 127.0.0.1] [--port 3030] [--read-only] [--no-maps] [--mail] [--mail-accounts a,b] [--mail-write] [--mail-codes] [--rotate-token]
+        Usage: apple-mcp [--host 127.0.0.1] [--port 3030] [--read-only] [--no-maps] [--no-calendar] [--no-reminders] [--mail] [--mail-accounts a,b] [--mail-write] [--mail-codes] [--rotate-token]
 
           --host          Interface to bind (env APPLE_MCP_HOST, default 127.0.0.1)
           --port          Port to listen on (env APPLE_MCP_PORT, default 3030)
           --read-only     Only expose the list_* tools (no create/update/delete)
           --no-maps       Leave out the Apple Maps tools and location lookups (nothing is sent to Apple Maps)
+          --no-calendar   Leave out the Calendar tools
+          --no-reminders  Leave out the Reminders tools
+          --no-mail       Leave out the Mail tools even if other --mail flags are given
           --mail          Add read-only Apple Mail tools (scripts Mail.app; macOS asks for Automation access)
           --mail-accounts Only these Mail accounts (names or email addresses, comma-separated); implies --mail
           --mail-write    Add create_draft, update_mail and undo_mail_update (no send tool exists); implies --mail
@@ -53,6 +60,10 @@ while let arg = argv.next() {
     default: fail("unknown argument \(arg) (see --help)")
     }
 }
+
+// --no-mail wins over the other mail flags, so the menu bar switch can turn mail off and back on
+// without losing --mail-accounts, --mail-write or --mail-codes.
+if noMail { Tools.mailEnabled = false }
 
 // MARK: Startup
 
@@ -79,7 +90,7 @@ do {
 
 server.start(onReady: {
     print("""
-    apple-mcp \(MCPServer.version) listening on http://\(host):\(port)/mcp (\(Tools.writeEnabled ? "read/write" : "read-only")\(Tools.mapsEnabled ? ", maps" : "")\(Tools.mailEnabled ? ", mail" : ""))
+    apple-mcp \(MCPServer.version) listening on http://\(host):\(port)/mcp (\(Tools.writeEnabled ? "read/write" : "read-only")\(Tools.calendarEnabled ? ", calendar" : "")\(Tools.remindersEnabled ? ", reminders" : "")\(Tools.mapsEnabled ? ", maps" : "")\(Tools.mailEnabled ? ", mail" : ""))
       Token (\(created ? "new" : "stored")): \(TokenStore.masked(token))
         Full token: \(TokenStore.file.path) (or "Copy Token" in the menu bar app)
     """)
@@ -87,10 +98,14 @@ server.start(onReady: {
     // prompts appear at launch rather than on the first request.
     if Tools.mailEnabled { Task { await Tools.mail.warmUp() } }
     Task {
-        await data.requestAccess(.event)
-        await data.requestAccess(.reminder)
-        print("  Calendars: \(data.accessStatus(.event))")
-        print("  Reminders: \(data.accessStatus(.reminder))")
+        if Tools.calendarEnabled {
+            await data.requestAccess(.event)
+            print("  Calendars: \(data.accessStatus(.event))")
+        }
+        if Tools.remindersEnabled {
+            await data.requestAccess(.reminder)
+            print("  Reminders: \(data.accessStatus(.reminder))")
+        }
     }
 }, onFailure: { error in
     fail("listener failed: \(error)")

@@ -33,6 +33,7 @@ struct PanelView: View {
             if model.state != .notInstalled {
                 EndpointCard(remote: model.remoteURL, local: model.localURL)
                 NetworkRow()
+                SourcesRow()
             }
             if let notice = model.notice {
                 Label(notice, systemImage: "checkmark.circle.fill")
@@ -183,6 +184,38 @@ struct NetworkRow: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// One switch per data source; each change restarts the server with the new set of tools.
+struct SourcesRow: View {
+    @EnvironmentObject private var model: ServerModel
+    private let columns = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
+
+    var body: some View {
+        let _ = model.configRevision
+        LazyVGrid(columns: columns, spacing: 6) {
+            ForEach(ServerModel.Source.allCases) { source in
+                let on = model.isEnabled(source)
+                HStack(spacing: 6) {
+                    Image(systemName: source.symbol)
+                        .frame(width: 16)
+                        .foregroundStyle(on ? Color.accentColor : Color.secondary)
+                    Text(source.title).font(.callout).foregroundStyle(on ? .primary : .secondary)
+                    Spacer(minLength: 4)
+                    Toggle(source.title, isOn: Binding(get: { on }, set: { model.setEnabled(source, $0) }))
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .labelsHidden()
+                        .disabled(model.busy)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+                .help(on ? "\(source.title) tools are on. Turning them off restarts the server."
+                         : "\(source.title) tools are off. Turning them on restarts the server.")
+            }
+        }
     }
 }
 

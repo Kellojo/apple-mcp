@@ -201,6 +201,81 @@ final class ServerModel: ObservableObject {
         }
     }
 
+    // MARK: Sources (Calendar, Reminders, Maps, Mail)
+
+    enum Source: String, CaseIterable, Identifiable {
+        case calendar, reminders, maps, mail
+        var id: String { rawValue }
+        var title: String { rawValue.capitalized }
+        var symbol: String {
+            switch self {
+            case .calendar: return "calendar"
+            case .reminders: return "checklist"
+            case .maps: return "map"
+            case .mail: return "envelope"
+            }
+        }
+    }
+
+    private var agentArgs: [String] {
+        guard let data = try? Data(contentsOf: plistURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return [] }
+        return plist["ProgramArguments"] as? [String] ?? []
+    }
+
+    /// On unless switched off: Calendar/Reminders/Maps by --no-…; Mail needs a --mail flag and no --no-mail.
+    func isEnabled(_ source: Source) -> Bool {
+        let args = agentArgs
+        switch source {
+        case .calendar: return !args.contains("--no-calendar")
+        case .reminders: return !args.contains("--no-reminders")
+        case .maps: return !args.contains("--no-maps")
+        case .mail:
+            let wanted = args.contains { ["--mail", "--mail-write", "--mail-codes", "--mail-accounts"].contains($0) }
+            return wanted && !args.contains("--no-mail")
+        }
+    }
+
+    /// Rewrites the agent's flags for one source and restarts it if it is running.
+    func setEnabled(_ source: Source, _ on: Bool) {
+        var args = agentArgs
+        guard !args.isEmpty else { lastError = "Could not read \(plistURL.path)"; return }
+        func set(_ flag: String, present: Bool) {
+            args.removeAll { $0 == flag }
+            if present { args.append(flag) }
+        }
+        switch source {
+        case .calendar: set("--no-calendar", present: !on)
+        case .reminders: set("--no-reminders", present: !on)
+        case .maps: set("--no-maps", present: !on)
+        case .mail:
+            // --no-mail keeps --mail-accounts / --mail-write / --mail-codes for when it's switched back on.
+            set("--no-mail", present: !on)
+            if on && !args.contains(where: { ["--mail", "--mail-write", "--mail-codes", "--mail-accounts"].contains($0) }) {
+                args.append("--mail")
+            }
+        }
+        writeArgs(args)
+    }
+
+    private func writeArgs(_ args: [String]) {
+        guard let data = try? Data(contentsOf: plistURL),
+              var plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            lastError = "Could not read \(plistURL.path)"
+            return
+        }
+        plist["ProgramArguments"] = args
+        do {
+            let out = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            try out.write(to: plistURL, options: .atomic)
+        } catch {
+            lastError = "Could not write \(plistURL.path): \(error.localizedDescription)"
+            return
+        }
+        configRevision += 1
+        restartIfRunning()
+    }
+
     /// Switches between "this Mac + tailnet only" (127.0.0.1) and "also the local network" (0.0.0.0)
     /// by rewriting the agent's --host and restarting it if it is running.
     func setLAN(_ on: Bool) {
