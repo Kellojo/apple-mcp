@@ -62,7 +62,7 @@ actor MailStore {
         if let db { return db }
         let dir = TokenStore.file.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try SQLite(path: dir.appendingPathComponent("mail-index.sqlite").path)
+        let db = try SQLite(path: dir.appendingPathComponent(Self.indexFileName).path)
         let version = try db.query("PRAGMA user_version").first?[0] as? Int64 ?? 0
         if version != Self.indexVersion {
             try db.exec("DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS fts;")
@@ -88,6 +88,14 @@ actor MailStore {
         unixDates = maxDate > 1_000_000_000  // otherwise seconds since 2001 (Apple's reference date)
         self.db = db
         return db
+    }
+
+    /// One index per account allowlist, so servers with different --mail-accounts don't rebuild each other's.
+    static var indexFileName: String {
+        guard let allowed = Mail.allowedAccounts, !allowed.isEmpty else { return "mail-index.sqlite" }
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in allowed.map({ $0.lowercased() }).sorted().joined(separator: ",").utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
+        return "mail-index-\(String(hash, radix: 16)).sqlite"
     }
 
     private func has(_ table: String, _ column: String) -> Bool { columns[table]?.contains(column) ?? false }
@@ -388,7 +396,12 @@ actor MailStore {
         var status: [Int64: String] = [:]
         if f.needsReply != nil {
             status = try awaiting(rows, accounts: accounts, boxes: all, db: db)
-            rows = rows.filter { (status[$0.id] == "me") == f.needsReply! }
+            // One hit per conversation: its latest message, the one that's waiting.
+            let last = try latest(rows, boxes: all, db: db)
+            rows = rows.filter { r in
+                let isLatest = r.conversation.map { last[$0]?.id == r.id } ?? true
+                return (status[r.id] == "me" && isLatest) == f.needsReply!
+            }
         }
         let page = Array(rows.dropFirst(f.offset).prefix(f.limit))
         if f.needsReply == nil { status = try awaiting(page, accounts: accounts, boxes: all, db: db) }
@@ -428,6 +441,26 @@ actor MailStore {
     }
 
     /// Who owes the next message in each row's conversation: "me", "them" or "none".
+    private static let noReplyCategories: Set<String> = ["newsletter", "notification", "security", "shipping", "receipt", "invite"]
+
+    /// The latest message of each row's conversation.
+    private func latest(_ rows: [Row], boxes: [Int64: Box], db: SQLite) throws -> [Int64: Row] {
+        let convs = Set(rows.compactMap(\.conversation))
+        var last: [Int64: Row] = [:]
+        let usable = boxes.filter { !$0.value.account.special.contains($0.value.path) }.keys
+        guard !convs.isEmpty, !usable.isEmpty else { return last }
+        for chunk in stride(from: 0, to: convs.count, by: 500).map({ Array(Array(convs)[$0..<min($0 + 500, convs.count)]) }) {
+            let sql = rowSelect + " WHERE m.conversation_id IN (\(chunk.map(String.init).joined(separator: ","))) AND " + inBoxes(usable)
+                + notSpecial(boxes) + (has("messages", "deleted") ? " AND m.deleted = 0" : "")
+            for r in try db.query(sql).compactMap(row) {
+                guard let c = r.conversation else { continue }
+                if let cur = last[c], cur.date >= r.date { continue }
+                last[c] = r
+            }
+        }
+        return last
+    }
+
     private func awaiting(_ rows: [Row], accounts: [Account], boxes: [Int64: Box], db: SQLite) throws -> [Int64: String] {
         let mine = Set(accounts.flatMap(\.addresses))
         let convs = Set(rows.compactMap(\.conversation))
@@ -448,8 +481,7 @@ actor MailStore {
         for r in rows {
             let l = r.conversation.flatMap { last[$0] } ?? r
             if mine.contains(l.senderAddress) { out[r.id] = "them"; continue }
-            let automated = ["newsletter", "notification", "security", "shipping", "receipt"].contains(l.category ?? "")
-                || MailText.isAutomated(l.sender)
+            let automated = Self.noReplyCategories.contains(l.category ?? "") || MailText.isAutomated(l.sender)
             out[r.id] = automated ? "none" : "me"
         }
         return out
@@ -538,7 +570,7 @@ actor MailStore {
         var status: [String: Any] = [:]
         if let last = unique.first {
             let fromMe = mine.contains(last.senderAddress)
-            let automated = ["newsletter", "notification", "security", "shipping", "receipt"].contains(last.category ?? "") || MailText.isAutomated(last.sender)
+            let automated = Self.noReplyCategories.contains(last.category ?? "") || MailText.isAutomated(last.sender)
             status = [
                 "lastFrom": last.sender,
                 "lastActivity": AppleData.iso(last.date),

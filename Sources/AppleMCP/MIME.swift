@@ -92,7 +92,7 @@ enum MIME {
         let decoded = decodeTransfer(body, encoding: headers["content-transfer-encoding"])
         let string = decodeCharset(decoded, charset: params["charset"])
         // Some senders label HTML as text/plain.
-        let looksHTML = type != "text/html" && string.prefix(400).range(of: "<(html|body|div|table|!doctype)\\b", options: [.regularExpression, .caseInsensitive]) != nil
+        let looksHTML = type != "text/html" && string.prefix(400).range(of: "<(html|body|div|table|!doctype|p|br|a\\s+href)\\b", options: [.regularExpression, .caseInsensitive]) != nil
         if type == "text/html" || looksHTML { out.html.append(string) } else { out.plain.append(string) }
     }
 

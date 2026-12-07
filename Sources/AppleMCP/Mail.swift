@@ -496,7 +496,7 @@ actor Mail {
             result["undoToken"] = token
             result["undoNote"] = "Pass undoToken to undo_mail_update to reverse this (until the server restarts)."
         }
-        if ["archive", "move", "trash"].contains(action) { result["hint"] = "Moved messages get new refs; search again to find them." }
+        if ["archive", "move", "trash"].contains(action), !changed.isEmpty { result["hint"] = "Moved messages get new refs; search again to find them." }
         accountCache = nil
         return result
     }
